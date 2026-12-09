@@ -944,7 +944,10 @@ fn a_tab_pinned_then_closed_with_the_window_comes_back(cx: &mut TestAppContext) 
         assert_eq!(tabs, [Some(p(r"C:\b"))], "round {round}");
         cx.update(|cx| {
             let ws = reopened.read(cx).unwrap();
-            assert!(pinned_tabs(ws, cx).contains(&true), "round {round}: still pinned");
+            assert!(
+                pinned_tabs(ws, cx).contains(&true),
+                "round {round}: still pinned"
+            );
         });
     }
     // The last folder is another one: it opens beside the pinned tab, which stays in front.
