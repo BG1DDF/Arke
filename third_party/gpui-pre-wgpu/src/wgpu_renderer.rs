@@ -120,6 +120,7 @@ pub struct WgpuSurfaceConfig {
     pub preferred_present_mode: Option<wgpu::PresentMode>,
 }
 
+#[derive(Clone)]
 struct WgpuPipelines {
     quads: wgpu::RenderPipeline,
     opaque_quads: wgpu::RenderPipeline,
@@ -168,12 +169,70 @@ struct InstanceBindings {
     polychrome_sprites: InstanceBinding,
 }
 
+#[derive(Clone)]
 struct WgpuBindGroupLayouts {
     globals: wgpu::BindGroupLayout,
     instances: wgpu::BindGroupLayout,
     path_tiles: wgpu::BindGroupLayout,
     texture: wgpu::BindGroupLayout,
     surfaces: wgpu::BindGroupLayout,
+}
+
+/// The bind group layouts and pipelines built on one device, shared by every renderer drawing
+/// with it (`WgpuContext::pipelines`). Compiling the shaders and building the pipelines takes
+/// tens of milliseconds, which each new window (a menu, a tooltip) would otherwise spend again.
+/// They go with the device: a recovered device starts with none.
+#[derive(Default)]
+pub(crate) struct SharedPipelines {
+    layouts: Option<WgpuBindGroupLayouts>,
+    sets: Vec<(PipelineKey, WgpuPipelines)>,
+}
+
+/// What a set of pipelines was built for; renderers that agree on all of it share the set.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PipelineKey {
+    format: wgpu::TextureFormat,
+    alpha_mode: wgpu::CompositeAlphaMode,
+    dual_source_blending: bool,
+    uses_webgl_instance_data: bool,
+}
+
+impl SharedPipelines {
+    /// The layouts, built on first use. They only depend on `uses_webgl_instance_data`, which
+    /// is the same for every renderer on a device.
+    fn layouts(
+        &mut self,
+        device: &wgpu::Device,
+        uses_webgl_instance_data: bool,
+    ) -> WgpuBindGroupLayouts {
+        self.layouts
+            .get_or_insert_with(|| {
+                WgpuRendererCore::create_bind_group_layouts(device, uses_webgl_instance_data)
+            })
+            .clone()
+    }
+
+    /// The pipelines for `key`, built with `layouts` the first time they are asked for.
+    fn pipelines(
+        &mut self,
+        device: &wgpu::Device,
+        layouts: &WgpuBindGroupLayouts,
+        key: PipelineKey,
+    ) -> WgpuPipelines {
+        if let Some((_, pipelines)) = self.sets.iter().find(|(k, _)| *k == key) {
+            return pipelines.clone();
+        }
+        let pipelines = WgpuRendererCore::create_pipelines(
+            device,
+            layouts,
+            key.format,
+            key.alpha_mode,
+            key.dual_source_blending,
+            key.uses_webgl_instance_data,
+        );
+        self.sets.push((key, pipelines.clone()));
+        pipelines
+    }
 }
 
 /// Shared GPU context reference, used to coordinate device recovery across multiple windows.
@@ -197,6 +256,8 @@ struct WgpuResources {
     queue: Arc<wgpu::Queue>,
     pipelines: WgpuPipelines,
     bind_group_layouts: WgpuBindGroupLayouts,
+    /// Where `pipelines` came from, for a rebuild to take them from too.
+    shared_pipelines: Arc<parking_lot::Mutex<SharedPipelines>>,
     atlas_sampler: wgpu::Sampler,
     atlas_texture_bind_groups: FxHashMap<AtlasTextureId, CachedTextureBindGroup>,
     globals_buffer: wgpu::Buffer,
@@ -1181,15 +1242,19 @@ impl WgpuRendererCore {
         let uses_webgl_instance_data = context.uses_webgl_instance_data();
         let dual_source_blending =
             context.supports_dual_source_blending() && !uses_webgl_instance_data;
-        let bind_group_layouts = Self::create_bind_group_layouts(&device, uses_webgl_instance_data);
-        let pipelines = Self::create_pipelines(
-            &device,
-            &bind_group_layouts,
-            target_format,
-            alpha_mode,
-            dual_source_blending,
-            uses_webgl_instance_data,
-        );
+        let shared_pipelines = Arc::clone(&context.pipelines);
+        let (bind_group_layouts, pipelines) = {
+            let mut shared = shared_pipelines.lock();
+            let layouts = shared.layouts(&device, uses_webgl_instance_data);
+            let key = PipelineKey {
+                format: target_format,
+                alpha_mode,
+                dual_source_blending,
+                uses_webgl_instance_data,
+            };
+            let pipelines = shared.pipelines(&device, &layouts, key);
+            (layouts, pipelines)
+        };
         let atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("atlas_sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -1275,6 +1340,7 @@ impl WgpuRendererCore {
                 queue,
                 pipelines,
                 bind_group_layouts,
+                shared_pipelines,
                 atlas_sampler,
                 atlas_texture_bind_groups: FxHashMap::default(),
                 globals_buffer,
@@ -1311,13 +1377,17 @@ impl WgpuRendererCore {
         surface_format: wgpu::TextureFormat,
         alpha_mode: wgpu::CompositeAlphaMode,
     ) {
-        self.resources.pipelines = Self::create_pipelines(
-            &self.resources.device,
-            &self.resources.bind_group_layouts,
-            surface_format,
+        let key = PipelineKey {
+            format: surface_format,
             alpha_mode,
-            self.dual_source_blending,
-            self.uses_webgl_instance_data,
+            dual_source_blending: self.dual_source_blending,
+            uses_webgl_instance_data: self.uses_webgl_instance_data,
+        };
+        let resources = &mut self.resources;
+        resources.pipelines = resources.shared_pipelines.lock().pipelines(
+            &resources.device,
+            &resources.bind_group_layouts,
+            key,
         );
     }
 

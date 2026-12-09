@@ -83,7 +83,18 @@ and `wayland` features, unchanged except for:
 
 ## gpui-pre-wgpu 0.3.14
 
-Zed's wgpu renderer crate (Apache-2.0), which draws GPUI's windows on Linux, unchanged.
+Zed's wgpu renderer crate (Apache-2.0), which draws GPUI's windows on Linux, unchanged except
+for:
+
+- Pipelines shared between windows (`src/wgpu_renderer.rs` `SharedPipelines`,
+  `WgpuRendererCore::new`, `rebuild_pipelines`; `src/wgpu_context.rs` `WgpuContext::pipelines`).
+  Upstream builds the bind group layouts and every pipeline again for each window, compiling
+  the shaders each time: about 30 ms per window. Arke opens a window for each menu
+  (`crates/ui/src/popup.rs`), and an X11 window that turns transparent after it is made built
+  them twice, so a menu took 80 to 95 ms to show on an AMD 780M. Now the device's context keeps
+  the layouts and one set of pipelines per surface format, alpha mode and shader variant, and
+  every renderer takes them from there; a recovered device starts with a new context, so none
+  outlive their device. The same menu now shows in about 32 ms.
 
 ## gpui-pre-windows 0.3.14
 
