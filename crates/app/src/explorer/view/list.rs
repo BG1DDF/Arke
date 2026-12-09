@@ -1467,6 +1467,10 @@ impl Explorer {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the list's key actions, one line each, then its parts"
+    )]
     pub(super) fn render_list(
         &mut self,
         window: &mut Window,
