@@ -13,11 +13,25 @@ pub(crate) fn use_mica() -> bool {
         && std::env::var_os("ARKE_THEME").is_none()
 }
 
+/// The main screen. Wayland has none (gpui gives no primary display there): the smallest screen
+/// stands in, so a window sized for it fits on whichever screen the compositor puts it on.
+pub(crate) fn main_display(cx: &App) -> Option<std::rc::Rc<dyn gpui::PlatformDisplay>> {
+    cx.primary_display().or_else(|| {
+        cx.displays().into_iter().min_by(|a, b| {
+            let area = |d: &std::rc::Rc<dyn gpui::PlatformDisplay>| {
+                let size = d.bounds().size;
+                f32::from(size.width) * f32::from(size.height)
+            };
+            area(a).total_cmp(&area(b))
+        })
+    })
+}
+
 /// New window size: 75% of the usable screen (so large screens don't get a tiny window), clamped to
 /// 1180×760 .. 2200×1400.
 pub(crate) fn default_window_size(cx: &App) -> gpui::Size<gpui::Pixels> {
     let (min, max) = (size(px(1180.), px(760.)), size(px(2200.), px(1400.)));
-    let Some(screen) = cx.primary_display().map(|d| d.visible_bounds().size) else {
+    let Some(screen) = main_display(cx).map(|d| d.visible_bounds().size) else {
         return min;
     };
     let fit = |want: gpui::Pixels, lo: gpui::Pixels, hi: gpui::Pixels, room: gpui::Pixels| {
@@ -55,7 +69,7 @@ pub(crate) fn later_window_bounds(
     if first_window {
         return None;
     }
-    let usable = cx.primary_display()?.visible_bounds().size;
+    let usable = main_display(cx)?.visible_bounds().size;
     let size = remembered_size(remembered?, usable);
     Some(WindowBounds::Windowed(Bounds::centered(None, size, cx)))
 }
@@ -72,7 +86,7 @@ pub(crate) struct Restored {
 /// Last window position, on the screen that shows most of it.
 pub(crate) fn restored_bounds(place: settings::WindowPlace, cx: &App) -> Option<Restored> {
     let screens: Vec<_> = cx.displays().iter().map(|d| (d.id(), d.bounds())).collect();
-    let main = cx.primary_display().map(|d| d.bounds());
+    let main = main_display(cx).map(|d| d.bounds());
     place_on_screens(place, &screens, main)
 }
 
@@ -158,7 +172,7 @@ pub(crate) fn move_to_place(window: &mut gpui::Window, place: settings::WindowPl
         let screen = restored
             .display
             .and_then(|id| cx.find_display(id))
-            .or_else(|| cx.primary_display());
+            .or_else(|| main_display(cx));
         if let Some(screen) = screen {
             platform::sys::move_window(hwnd, u64::from(screen.id()), screen.bounds(), bounds);
         }
