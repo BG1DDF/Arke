@@ -453,9 +453,8 @@ impl Explorer {
                     let classic = beside.map(classic_labels);
                     label.is_some_and(|label| {
                         is_duplicate_submenu(&label, rows, &menu.entries, pinned)
-                            || classic.is_some_and(|classic| {
-                                repeats_rows(&label, rows, &classic, pinned)
-                            })
+                            || classic
+                                .is_some_and(|classic| repeats_rows(&label, rows, &classic, pinned))
                     })
                 }
                 Err(_) => false,
