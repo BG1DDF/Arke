@@ -646,7 +646,15 @@ impl Explorer {
                 let _ = tx.send(AppEvent::OpenFolder(target));
                 return;
             }
-            if shell.opens_with_arke(&path) {
+            let started = std::time::Instant::now();
+            let arke = shell.opens_with_arke(&path);
+            // The program's name is read before the file is handed over: in a slow open
+            // (#1059) the log tells this step from the next ones (`Shell::open`).
+            let checked = started.elapsed();
+            if checked.as_millis() >= 100 {
+                log::info!("open {}: program checked in {checked:?}", path.display());
+            }
+            if arke {
                 log::info!("{} opens with Arke: not handed to Windows", path.display());
                 let error = crate::shell::ShellError::OpensWithArke;
                 let _ = tx.send(AppEvent::OpenFailed { path, error });

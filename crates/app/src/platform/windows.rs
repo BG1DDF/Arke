@@ -818,18 +818,20 @@ impl Shell for WinShell {
         // The folder view it is opened from, so Photos and the like can step through the folder
         // in this order (`platform/src/windows/viewsite.rs`). Packaged apps only: handed a folder view, Windows
         // Photo Viewer stays on "Loading..." (#412).
+        // How long each step took, for the log line below: an open slow in one folder only
+        // (#1059) shows which step it waited in.
+        let started = std::time::Instant::now();
+        let mut handler = None;
         let site = sort
             .filter(|_| {
                 let progid = handler_progid(path);
                 let wanted =
                     crate::platform::windows::viewsite::handler_wants_site(progid.as_deref());
-                log::debug!(
-                    "open {}: handler {progid:?}, view site {wanted}",
-                    path.display()
-                );
+                handler = Some((progid, wanted));
                 wanted
             })
             .and_then(|sort| crate::platform::windows::viewsite::site(path, &sort));
+        let prepared = started.elapsed();
         let mut info = SHELLEXECUTEINFOW {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
             // NOASYNC: return only when done, since this thread exits right after.
@@ -864,6 +866,7 @@ impl Shell for WinShell {
         // SAFETY: the string pointers in info live until the end of the function, and so does
         // the site, which the shell only borrows for the call.
         let result = unsafe { ShellExecuteExW(&raw mut info) };
+        let executed = started.elapsed();
         drop(site);
         if result.is_ok() && records_as_recent(path) {
             // File Explorer does this for the files it opens; the Shell then lists the file in the
@@ -877,6 +880,16 @@ impl Shell for WinShell {
             // the call.
             unsafe { SHAddToRecentDocs(kind as u32, Some(what)) };
         }
+        let done = started.elapsed();
+        let (progid, wanted) = handler.unwrap_or((None, false));
+        log::info!(
+            "opened {}: handler {progid:?}, view site {wanted}; handler and site {} ms, \
+             ShellExecute {} ms, recent items {} ms",
+            path.display(),
+            prepared.as_millis(),
+            executed.saturating_sub(prepared).as_millis(),
+            done.saturating_sub(executed).as_millis(),
+        );
         // Freed before COM goes.
         drop(item);
         if com.is_ok() {
