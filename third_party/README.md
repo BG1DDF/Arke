@@ -31,8 +31,9 @@ index and caches it in `target/gpui-upstream/`. Line endings are compared as LF,
 | `export [--per-file]` | Writes the patches from the copies. Existing patches keep their order and description and are rewritten as what they change in the copy's version; changes no patch has go into a new last patch, `NNNN-unsorted.patch`. With no patches yet, or `--per-file`, one patch per changed file. |
 | `apply <version> [--force]` | Builds the pristine `<version>` plus the patches in `target/gpui-upstream/work/`, reports each patch as applied, merged (3-way), already upstream or conflicting, and only then swaps the copy in (the old one goes to `target/gpui-upstream/backup/`). With a conflict it replaces nothing, unless `--force` puts the result with its conflict markers in place. |
 
-Each takes `--crate gpui-pre` or `--crate gpui-pre-windows` for one crate, and `--root <dir>` to
-work on the `third_party` folder in `<dir>` instead of the workspace's.
+Each takes `--crate gpui-pre`, `--crate gpui-pre-windows` or `--crate gpui-pre-linux` for one
+crate, and `--root <dir>` to work on the `third_party` folder in `<dir>` instead of the
+workspace's.
 
 To change GPUI:
 1. Edit the copy and test the change.
@@ -54,12 +55,17 @@ When gpui-pre is upgraded:
 1. `cargo xtask gpui-patches apply <new version>`. On a conflict, update the patch by hand and
    run it again, or run it with `--force` and fix the conflict markers in the copy.
 2. Set the `=` versions of `gpui`, `gpui_platform` and `gpui_windows` in the workspace
-   `Cargo.toml`, then build and test.
+   `Cargo.toml`, then build and test (on Windows and on Linux).
 3. `cargo xtask gpui-patches export` rebases the patches on the new version. It drops the ones
    upstream now has and reports the ones that no longer apply (their changes go to
    `NNNN-unsorted.patch`; sort them back in).
 4. `cargo xtask gpui-patches check`, then update the versions in the headings below and drop
    the entries of changes upstream has.
+
+## gpui-pre-linux 0.3.14
+
+Zed's Linux platform crate (Apache-2.0), X11 and Wayland, used through `gpui_platform`'s `x11`
+and `wayland` features. Unchanged so far.
 
 ## gpui-pre-windows 0.3.14
 
