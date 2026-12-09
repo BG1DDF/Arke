@@ -36,6 +36,32 @@ pub(crate) use crate::platform::types::{
 };
 
 /// The system window GPUI draws `window` in, where the platform has one.
+/// A moment on the local wall clock, as each system's [`Shell::format_time_short`] reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WallClock {
+    pub(crate) year: i64,
+    pub(crate) month: u32,
+    pub(crate) day: u32,
+    pub(crate) hour: u32,
+    pub(crate) minute: u32,
+}
+
+/// [`Shell::format_time_short`] for `then`, seen at `now`: the time only today and yesterday, the
+/// month and day this year, the full date before.
+pub(crate) fn short_time_text(then: WallClock, now: WallClock) -> String {
+    let day_number = |t: WallClock| {
+        arke_core::time::days_from_civil(t.year, i64::from(t.month), i64::from(t.day))
+    };
+    let clock = format!("{:02}:{:02}", then.hour, then.minute);
+    let (m, d) = (then.month.to_string(), then.day.to_string());
+    match day_number(now) - day_number(then) {
+        0 => t!("time.today", time = clock).into_owned(),
+        1 => t!("time.yesterday", time = clock).into_owned(),
+        _ if then.year == now.year => t!("time.this_year", month = m, day = d).into_owned(),
+        _ => t!("time.date", year = then.year, month = m, day = d).into_owned(),
+    }
+}
+
 pub(crate) fn window_ref(window: &gpui::Window) -> Option<WindowRef> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {

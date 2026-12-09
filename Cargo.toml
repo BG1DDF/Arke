@@ -25,6 +25,8 @@ license = "AGPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
+# Linux: the C library's calls the standard library doesn't wrap (local time, ...)
+libc = "0.2"
 arke-core = { path = "crates/core" }
 arke-formats = { path = "crates/formats" }
 arke-indexd = { path = "crates/indexd" }

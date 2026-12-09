@@ -11,7 +11,7 @@ fn user_agent() -> String {
 
 // Where Arke isn't ported: every request fails.
 #[cfg(not(windows))]
-pub(crate) use super::unported::http::{get_resumed_via, get_text, get_text_via};
+pub(crate) use super::port::http::{get_resumed_via, get_text, get_text_via};
 
 /// GETs `url` and returns the body as text.
 #[cfg(windows)]

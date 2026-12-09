@@ -1,0 +1,9 @@
+//! Linux's glue: what is ported so far ([`shell`], [`sys`]), over the stand-ins of
+//! `unported.rs` for everything else, under the same names. As more is ported, the stand-ins
+//! taken from there give way to modules of Linux's own.
+
+pub(crate) mod shell;
+pub(crate) mod sys;
+
+pub(crate) use super::unported::{SharedTexture, VirtualDrop, http, takeover, tray};
+pub(crate) use shell::SystemShell;

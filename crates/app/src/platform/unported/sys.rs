@@ -6,7 +6,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+#[cfg(not(target_os = "linux"))]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use arke_core::journal::{Cursor, Journal, JournalCallback};
 use arke_core::net::{NetProbe, Reach};
@@ -111,16 +113,19 @@ impl Portable for SystemPortable {
 
 /// The UI language: `ARKE_LANG` when set, as on Windows, else English (the system's language
 /// isn't read here).
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn ui_locale() -> String {
     std::env::var("ARKE_LANG").unwrap_or_else(|_| "en".to_owned())
 }
 
 /// The user's locale name: a neutral default, the system's isn't read here.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn user_locale_name() -> String {
     "en-US".to_owned()
 }
 
 /// The language the system shows its own texts in: not known here.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn system_display_locale() -> Option<&'static str> {
     None
 }
@@ -219,6 +224,7 @@ pub(crate) fn background_work_ok() -> bool {
 
 /// The current time, for date filters in global search. The local time zone isn't read here,
 /// so times are UTC.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn clock() -> arke_core::index_query::Clock {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
