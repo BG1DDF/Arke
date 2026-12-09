@@ -65,7 +65,21 @@ When gpui-pre is upgraded:
 ## gpui-pre-linux 0.3.14
 
 Zed's Linux platform crate (Apache-2.0), X11 and Wayland, used through `gpui_platform`'s `x11`
-and `wayland` features. Unchanged so far.
+and `wayland` features, unchanged except for:
+
+- `WindowKind::AnchoredPopup` on X11 (`src/linux/x11/window.rs` `popup_bounds`,
+  `X11WindowState::new`, `origin`, `map_window`, `activate`; `src/linux/x11/client.rs`
+  `open_window`). Upstream rejects popups on X11 (Wayland has them, through `xdg_popup`), so
+  Arke's menus, each a popup window (`crates/ui/src/popup.rs`), didn't open. A popup is now an
+  override-redirect window with `_NET_WM_WINDOW_TYPE_POPUP_MENU`, which the window manager
+  neither places, decorates nor focuses. It is made at the `anchor` point of `anchor_rect` (from
+  the parent's origin as `bounds` reports it) plus `offset`, extending toward `gravity`, without
+  the 2 px nudge other windows get. `constraint_adjustment` and `grab` are not applied, as on
+  Windows: Arke places its menus against the monitors' work areas itself and moves them with
+  `ConfigureWindow`. Made hidden (`show: false`), it isn't mapped on opening: whoever places it
+  maps it, so it never shows where it was made. `activate` only maps it, so focus and the
+  keyboard stay in the parent. It takes no drops (no `XdndAware`). Where it takes the mouse is
+  its input shape, which Arke sets with XShape (`crates/ui/src/linux_popup.rs`).
 
 ## gpui-pre-windows 0.3.14
 
