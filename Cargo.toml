@@ -29,6 +29,8 @@ publish = false
 libc = "0.2"
 # Linux: the session bus (the XDG desktop portal), the same zbus GPUI's Linux platform uses
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+# Linux: popups' monitors, work areas and input shapes under X11, the x11rb GPUI's X11 uses
+x11rb = { version = "0.13.1", default-features = false, features = ["randr", "shape"] }
 arke-core = { path = "crates/core" }
 arke-formats = { path = "crates/formats" }
 arke-indexd = { path = "crates/indexd" }

@@ -551,6 +551,17 @@ pub fn open(
     reads_owner: bool,
     cx: &mut App,
 ) -> Option<Rc<PopupState>> {
+    let (origin, owner_scale) = owner
+        .update(cx, |_, window, _| {
+            // An X11 owner (its window has an id) has X11 popups, which X11 gives no monitor's
+            // scale: GPUI draws every window at the owner's.
+            #[cfg(target_os = "linux")]
+            if hwnd_of(window).is_some() {
+                crate::os_popup::owner_on_x11(window.scale_factor());
+            }
+            (window.bounds().origin, window.scale_factor())
+        })
+        .ok()?;
     let monitor = match &anchor {
         Anchor::At(x, y) => monitor_at(&monitors(), *x, *y),
         // A control across two monitors: the one with the edge the list lines up with, where
@@ -584,11 +595,6 @@ pub fn open(
     // Made hidden over the monitor's work area, where it gets that monitor's scale, and large
     // enough for the panel's natural size; its first frame fits and places it, and shows it.
     let work = monitor.work;
-    let (origin, owner_scale) = owner
-        .update(cx, |_, window, _| {
-            (window.bounds().origin, window.scale_factor())
-        })
-        .ok()?;
     let anchor_rect = Bounds::new(
         point(
             px(work.left as f32 / owner_scale) - origin.x,
@@ -851,8 +857,8 @@ impl Render for PopupView {
         // A press on the shadow around the panel is outside the menu, on what is below it: the
         // menu closes and the window the popup belongs to takes the press and its release, so a
         // right press there opens the menu of what is under it, as beside File Explorer's menus
-        // (#600). Windows lets such presses through the popup (`win_popup::set_hit_area`); these
-        // are for the ones that still come here.
+        // (#600). The system lets such presses through the popup (`os_popup::set_hit_area`);
+        // these are for the ones that still come here.
         let main = self.main;
         let state = Rc::clone(&self.state);
         let dismiss = Rc::clone(&self.dismiss);
@@ -961,6 +967,8 @@ fn hwnd_of(window: &Window) -> Option<isize> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        RawWindowHandle::Xcb(handle) => isize::try_from(handle.window.get()).ok(),
+        RawWindowHandle::Xlib(handle) => isize::try_from(handle.window).ok(),
         _ => None,
     }
 }
