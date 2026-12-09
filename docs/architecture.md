@@ -68,7 +68,8 @@ Use these instead of writing another copy:
 
 - `arke_core::wide(s)`: a NUL-terminated UTF-16 string for the Windows API.
 - `arke_platform::spawn_thread(name, f)`: a named background thread whose spawn failure is logged.
-- `arke_platform::paths`: Arke's folders under `%APPDATA%` and `%LOCALAPPDATA%`.
+- `arke_platform::paths`: Arke's folders under `%APPDATA%` and `%LOCALAPPDATA%` (the XDG config,
+  state and cache folders elsewhere).
 
 ## Components
 
