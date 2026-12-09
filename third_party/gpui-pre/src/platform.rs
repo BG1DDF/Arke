@@ -1486,6 +1486,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     fn set_exclusive_edge(&self, _edge: layer_shell::Anchor) {}
     fn set_input_region(&self, _region: Option<&[Bounds<Pixels>]>) {}
+    /// See [`Window::place_popup`](crate::Window::place_popup).
+    fn place_popup(
+        &self,
+        _options: &popup::PopupOptions,
+        _size: Size<Pixels>,
+        _geometry: Bounds<Pixels>,
+    ) {
+    }
     fn window_decorations(&self) -> Decorations {
         Decorations::Server
     }

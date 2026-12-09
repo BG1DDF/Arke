@@ -2917,6 +2917,24 @@ impl Window {
         self.platform_window.set_input_region(region);
     }
 
+    /// Linux (wayland) only: places this anchored popup (`WindowKind::AnchoredPopup`) again, as
+    /// `options` say (their `parent` stays the one it opened with), at `size`. `geometry` is the
+    /// part of the window, in window coordinates, that the options place: what is outside it (a
+    /// shadow drawn around a panel) is shown but not placed, and is not kept on the screen.
+    ///
+    /// A popup opened hidden (`WindowOptions::show` false) is laid out but not shown until
+    /// [`Self::activate_window`], so it can be placed at the size its content turns out to be.
+    /// Where the compositor put it is [`Self::bounds`]: its origin is the popup's in its parent
+    /// window's coordinates, once the compositor has placed it.
+    pub fn place_popup(
+        &self,
+        options: &crate::popup::PopupOptions,
+        size: Size<Pixels>,
+        geometry: Bounds<Pixels>,
+    ) {
+        self.platform_window.place_popup(options, size, geometry);
+    }
+
     /// Return the `WindowBounds` to indicate that how a window should be opened
     /// after it has been closed
     pub fn window_bounds(&self) -> WindowBounds {

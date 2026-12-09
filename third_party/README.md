@@ -80,6 +80,20 @@ and `wayland` features, unchanged except for:
   maps it, so it never shows where it was made. `activate` only maps it, so focus and the
   keyboard stay in the parent. It takes no drops (no `XdndAware`). Where it takes the mouse is
   its input shape, which Arke sets with XShape (`crates/ui/src/linux_popup.rs`).
+- Wayland anchored popups placed by their content (`src/linux/wayland/window.rs`
+  `PendingPopupState`, `WaylandPopupSurfaceState::new`, `show_pending_popup`,
+  `unmap_child_popups`, `handle_popup_event`, `window_geometry`, `place_popup`). Upstream gives
+  a popup its role, size and place when it is made, but a menu only knows its size once laid
+  out. A popup made hidden (`show: false`) is now a surface without a role until
+  `activate_window`; `Window::place_popup` (see gpui-pre) sets its options, size and geometry
+  first, and repositions a shown one (`xdg_popup.reposition`). The geometry (the panel, without
+  its shadow) is `set_window_geometry`, so the compositor places and keeps on the screen the
+  panel only, and anchor rects are relative to the parent's geometry. The popup's `bounds`
+  origin is where the compositor put it, in the parent's surface coordinates (upstream it stays
+  at 0,0), so Arke can tell which way a menu flipped (`crates/ui/src/popup/wayland.rs`). A
+  window going first takes the popup role from the popups over it, topmost first: a menu
+  closing with its submenu open drops its windows in no set order, and destroying a popup under
+  a mapped one is a protocol error for which mutter ended Arke's connection.
 
 ## gpui-pre-wgpu 0.3.14
 
@@ -626,6 +640,11 @@ Zed's GPUI (Apache-2.0), unchanged except for:
   `Window::new`: right after `a11y_init` the platform window is asked to show a window it kept
   hidden until then (gpui-pre-windows does, see there), and only after that are its activation,
   visibility and maximized or fullscreen state read and applied, so they are the shown window's.
+- `src/platform.rs` `PlatformWindow::place_popup` (no-op by default) and `src/window.rs`
+  `Window::place_popup`: places an anchored popup again, at a new size, with a `geometry`, the
+  part of the window the options place (gpui-pre-linux does on Wayland, see there). Arke's
+  menus draw a shadow around their panel and only learn their size once laid out; on Wayland a
+  client can't place its own windows, so the compositor places them from these options.
 - `src/window.rs` the frame callback in `Window::new`: a window that closes itself while drawing
   (a menu once it has faded out) ends that frame there. Upstream went on to schedule the next
   frame for a window that was gone and logged an error each time a menu closed on Wayland.
