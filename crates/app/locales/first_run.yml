@@ -2,7 +2,7 @@ _version: 2
 # UI text: getting started and staying current (onboarding, the welcome page, What's new,
 # updates). The UI text is split by topic over the files of this folder; rust-i18n reads them all.
 # To add a language, add a line under each key in every file (e.g. ja: ...) and map it in
-# win::locale_for.
+# arke_platform::locale::locale_for.
 # %{name} is substituted; %USERPROFILE% (no braces) is left as is.
 
 update.title:
