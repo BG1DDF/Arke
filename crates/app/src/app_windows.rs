@@ -368,6 +368,7 @@ fn open_workspace_window(
                 appears_transparent: true,
                 ..Default::default()
             }),
+            window_decorations: Some(crate::chrome::DECORATIONS),
             focus: start.focus,
             display_id: start.display,
             window_min_size: Some(size(theme::scaled_px(720.), theme::scaled_px(480.))),

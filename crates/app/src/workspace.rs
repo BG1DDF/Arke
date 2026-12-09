@@ -20,6 +20,7 @@ use gpui::{
 };
 
 use crate::bench::Bench;
+use crate::chrome::ChromeExt as _;
 use crate::explorer::{Explorer, Services, StartClock, kind_icon};
 use crate::palette::LocationPalette;
 use crate::redraw::Stores;
@@ -818,7 +819,7 @@ fn drag_area_opening(
     let up = ws.clone();
     div()
         .id(id)
-        .window_control_area(WindowControlArea::Drag)
+        .caption_area(WindowControlArea::Drag)
         // Clicking empty title bar space ends path editing without blocking the window drag.
         .on_mouse_down(
             gpui::MouseButton::Left,

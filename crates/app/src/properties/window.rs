@@ -59,6 +59,7 @@ pub(crate) fn open(
                 appears_transparent: true,
                 ..Default::default()
             }),
+            window_decorations: Some(crate::chrome::DECORATIONS),
             focus: true,
             window_min_size: Some(size(px(sc(MIN_WIDTH)), px(sc(MIN_HEIGHT)))),
             window_background: if theme::mica() {

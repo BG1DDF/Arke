@@ -57,6 +57,11 @@ On systems Arke isn't ported to, the facades take stand-ins by the same names fr
 the app builds there and shared code can't come to depend on Windows unnoticed. A port replaces
 them with a module of its own.
 
+The title bar and frame Arke draws go through `arke_ui::chrome`: an element marks itself as a drag
+area or a caption button with `caption_area`, which on Windows answers the system's hit test and
+elsewhere moves, maximizes and closes the window from the mouse events; `resize_frame` gives a
+window with client-side decorations edges to resize it by.
+
 ## Shared helpers
 
 Use these instead of writing another copy:
