@@ -599,7 +599,7 @@ pub(super) fn report_card(
                 .py(theme::s_8())
                 .rounded(theme::r_8())
                 .bg(theme::wash())
-                .font_family(theme::MONO_FONT)
+                .font_family(theme::mono_font())
                 .text_size(theme::fs_12())
                 .text_color(theme::text_muted())
                 .child(SharedString::from(preview)),

@@ -159,9 +159,11 @@ pub(crate) fn pointer_is_touch_or_pen() -> bool {
 
 /// Re-reads the system's animation and scrollbar settings: none are read here, the widgets keep
 /// their defaults.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn refresh_ui_settings() {}
 
 /// [`refresh_ui_settings`], and the animation setting applied to GPUI, as on Windows.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn sync_ui_settings(cx: &mut gpui::App) {
     refresh_ui_settings();
     cx.set_reduce_motion(!crate::motion::enabled());
