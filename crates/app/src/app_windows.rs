@@ -116,7 +116,7 @@ pub(crate) fn bring_to_front(window: &gpui::Window, explorer_thread: Option<u32>
 
 /// The user profile folder (string handling only).
 pub(crate) fn home_folder() -> PathBuf {
-    std::env::var_os("USERPROFILE").map_or_else(|| PathBuf::from("C:\\"), PathBuf::from)
+    crate::platform::paths::home()
 }
 
 pub(crate) fn open_explorer(

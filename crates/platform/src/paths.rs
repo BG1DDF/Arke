@@ -39,6 +39,16 @@ pub(crate) fn local_root() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
 }
 
+/// The user's home folder: `%USERPROFILE%` on Windows, `$HOME` elsewhere. The root of the system
+/// drive (or of the file system) when the variable isn't set.
+pub fn home() -> PathBuf {
+    #[cfg(windows)]
+    let (var, root) = ("USERPROFILE", "C:\\");
+    #[cfg(not(windows))]
+    let (var, root) = ("HOME", "/");
+    std::env::var_os(var).map_or_else(|| PathBuf::from(root), PathBuf::from)
+}
+
 /// The folder next to `arke.exe` that holds everything in portable mode.
 pub const PORTABLE_DATA_DIR: &str = "data";
 

@@ -146,11 +146,12 @@ pub fn breadcrumbs(path: &Path) -> Vec<(String, PathBuf)> {
                 out.push((label, acc.clone()));
             }
             Component::RootDir => {
-                acc.push("\\");
+                // `\` on Windows, `/` elsewhere: pushing a `\` there would add a file named so.
+                acc.push(std::path::MAIN_SEPARATOR_STR);
                 if let Some(last) = out.last_mut() {
                     last.1.clone_from(&acc);
                 } else {
-                    out.push(("\\".into(), acc.clone()));
+                    out.push((std::path::MAIN_SEPARATOR_STR.into(), acc.clone()));
                 }
             }
             Component::Normal(name) => {
@@ -668,6 +669,20 @@ mod tests {
         assert_eq!(u[2].1, PathBuf::from(r"\\srv\share\dir"));
         assert!(is_unc(Path::new(r"\\srv\share")));
         assert_eq!(parent(Path::new(r"C:\")), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn crumbs_start_at_the_file_system_root() {
+        let c = breadcrumbs(Path::new("/home/me"));
+        assert_eq!(
+            c,
+            [
+                ("/".to_string(), PathBuf::from("/")),
+                ("home".to_string(), PathBuf::from("/home")),
+                ("me".to_string(), PathBuf::from("/home/me")),
+            ]
+        );
     }
 
     #[test]

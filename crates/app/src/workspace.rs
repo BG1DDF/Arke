@@ -784,7 +784,7 @@ impl Workspace {
 }
 
 fn home() -> PathBuf {
-    std::env::var_os("USERPROFILE").map_or_else(|| PathBuf::from("C:\\"), PathBuf::from)
+    crate::platform::paths::home()
 }
 
 /// Window drag area (the system handles double click to maximize); right click opens Arke's window menu.
