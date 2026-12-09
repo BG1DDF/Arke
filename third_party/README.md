@@ -94,6 +94,14 @@ and `wayland` features, unchanged except for:
   window going first takes the popup role from the popups over it, topmost first: a menu
   closing with its submenu open drops its windows in no set order, and destroying a popup under
   a mapped one is a protocol error for which mutter ended Arke's connection.
+- Wayland displays in logical pixels (`src/linux/wayland/client.rs` `Output::logical`,
+  `Output::logical_bounds`, `output_done`, the `zxdg_output_v1` dispatch;
+  `src/linux/wayland/window.rs` `display`). Upstream divided each output's mode by its integer
+  `wl_output` scale, so at 125% or 150% a display came out smaller than it is, and `displays()`
+  and `Window::display()` divided by different scales. The place and size now come from
+  xdg-output, which every major compositor has. Mutter, unless it scales its layout (fractional
+  scaling off), gives the mode's own size there for an output at 200%; like GTK, a logical size
+  that is the mode's at a scale above 1 is taken as device pixels.
 
 ## gpui-pre-wgpu 0.3.14
 
