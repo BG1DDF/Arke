@@ -228,13 +228,14 @@ incremental = true
 [profile.release-fast.build-override]
 incremental = false
 
-# GPUI and its Windows and Linux platforms with Arke's changes on top (third_party/README.md lists
-# them). Re-apply when gpui-pre is upgraded.
+# GPUI, its Windows and Linux platforms and its Linux renderer with Arke's changes on top
+# (third_party/README.md lists them). Re-apply when gpui-pre is upgraded.
 [patch.crates-io]
 # Test windows build the accessibility tree, so tests can read it (#322).
 gpui-pre = { path = "third_party/gpui-pre" }
 gpui-pre-windows = { path = "third_party/gpui-pre-windows" }
 gpui-pre-linux = { path = "third_party/gpui-pre-linux" }
+gpui-pre-wgpu = { path = "third_party/gpui-pre-wgpu" }
 # AccessKit's Windows adapter, which GPUI's uses: a menu item's key and access key reach UI
 # Automation (#795). Re-apply when GPUI moves to another accesskit_windows.
 accesskit_windows = { path = "third_party/accesskit_windows" }

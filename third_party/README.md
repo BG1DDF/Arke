@@ -31,8 +31,8 @@ index and caches it in `target/gpui-upstream/`. Line endings are compared as LF,
 | `export [--per-file]` | Writes the patches from the copies. Existing patches keep their order and description and are rewritten as what they change in the copy's version; changes no patch has go into a new last patch, `NNNN-unsorted.patch`. With no patches yet, or `--per-file`, one patch per changed file. |
 | `apply <version> [--force]` | Builds the pristine `<version>` plus the patches in `target/gpui-upstream/work/`, reports each patch as applied, merged (3-way), already upstream or conflicting, and only then swaps the copy in (the old one goes to `target/gpui-upstream/backup/`). With a conflict it replaces nothing, unless `--force` puts the result with its conflict markers in place. |
 
-Each takes `--crate gpui-pre`, `--crate gpui-pre-windows` or `--crate gpui-pre-linux` for one
-crate, and `--root <dir>` to work on the `third_party` folder in `<dir>` instead of the
+Each takes `--crate gpui-pre`, `--crate gpui-pre-windows`, `--crate gpui-pre-linux` or
+`--crate gpui-pre-wgpu` for one crate, and `--root <dir>` to work on the `third_party` folder in `<dir>` instead of the
 workspace's.
 
 To change GPUI:
@@ -80,6 +80,10 @@ and `wayland` features, unchanged except for:
   maps it, so it never shows where it was made. `activate` only maps it, so focus and the
   keyboard stay in the parent. It takes no drops (no `XdndAware`). Where it takes the mouse is
   its input shape, which Arke sets with XShape (`crates/ui/src/linux_popup.rs`).
+
+## gpui-pre-wgpu 0.3.14
+
+Zed's wgpu renderer crate (Apache-2.0), which draws GPUI's windows on Linux, unchanged.
 
 ## gpui-pre-windows 0.3.14
 
