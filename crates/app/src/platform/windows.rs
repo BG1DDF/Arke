@@ -269,6 +269,7 @@ fn only_process_flags(args: &str) -> bool {
             words.next_if(|pid| pid.parse::<u32>().is_ok());
         } else if word != "--background"
             && word != crate::platform::sys::RELAUNCHED_ARG
+            && word != crate::platform::sys::FROM_SETUP_ARG
             && !crate::platform::takeover::is_server_start_arg(word)
         {
             return false;
@@ -3153,6 +3154,8 @@ mod pin_flag_tests {
             "--relaunched --background",
             "--after-update 1234",
             "--after-update 0 --background",
+            "--from-setup",
+            "--relaunched --from-setup --background",
             "-Embedding",
         ] {
             assert!(only_process_flags(flags), "{flags}");

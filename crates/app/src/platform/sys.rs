@@ -228,7 +228,8 @@ pub(crate) use super::windows::run_helper;
 pub(crate) use super::unported::sys::{ElevationPlan, elevation_plan, start_unelevated};
 #[cfg(not(windows))]
 pub(crate) use super::unported::sys::{
-    RELAUNCHED_ARG, remembered_redirection_policy, restart_unguarded,
+    FROM_SETUP_ARG, RELAUNCHED_ARG, remembered_redirection_policy, restart_outside_setup,
+    restart_unguarded,
 };
 #[cfg(windows)]
 pub(crate) use super::windows::elevation::{
@@ -236,7 +237,8 @@ pub(crate) use super::windows::elevation::{
 };
 #[cfg(windows)]
 pub(crate) use super::windows::redirection_guard::{
-    RELAUNCHED_ARG, remembered_policy as remembered_redirection_policy, restart_unguarded,
+    FROM_SETUP_ARG, RELAUNCHED_ARG, remembered_policy as remembered_redirection_policy,
+    restart_outside_setup, restart_unguarded,
 };
 
 // Arke's processes: priority and memory while waiting in the background, and starting helpers
