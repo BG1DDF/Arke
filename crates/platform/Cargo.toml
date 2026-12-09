@@ -24,7 +24,7 @@ thiserror.workspace = true
 # The temp folders of `test-support`
 tempfile = { workspace = true, optional = true }
 
-# The C library: local time (`linux/time.rs`)
+# The C library: local time and disk space (`linux/time.rs`, `linux/mounts.rs`)
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
 # The session bus: the desktop's settings through the XDG desktop portal (`linux/desktop.rs`)

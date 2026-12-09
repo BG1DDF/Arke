@@ -2,5 +2,8 @@
 //! systems Arke isn't ported to for the rest (`crates/app/src/platform/unported`).
 
 pub mod desktop;
+pub mod env;
 pub mod locale;
+pub mod mounts;
 pub mod time;
+pub mod user_dirs;

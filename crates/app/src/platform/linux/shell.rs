@@ -1,16 +1,19 @@
-//! [`Shell`] on Linux: local time is ported; everything else is still `unported/shell.rs`'s
-//! answer, passed on to it.
+//! [`Shell`] on Linux: local time, places and mounts are ported; everything else is still
+//! `unported/shell.rs`'s answer, passed on to it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use arke_platform::linux::mounts::{self, Mount};
 use arke_platform::linux::time::{LocalTime, local_time};
+use arke_platform::linux::user_dirs::{UserDir, user_dir};
+use rust_i18n::t;
 
 use super::super::unported::SystemShell as Unported;
 use crate::shell::{
-    ClipboardFiles, FileOp, OpOutcome, OpProgress, Place, SettledOp, Shell, ShellError, ShellMenu,
-    Undo, WallClock, WindowRef, short_time_text,
+    ClipboardFiles, FileOp, KnownFolder, OpOutcome, OpProgress, Place, PlaceKind, SettledOp, Shell,
+    ShellError, ShellMenu, Undo, WallClock, WindowRef, short_time_text,
 };
 
 /// The operating system's shell on Linux. What isn't ported yet, [`Unported`] answers.
@@ -31,6 +34,81 @@ const fn wall(t: LocalTime) -> WallClock {
         hour: t.hour,
         minute: t.minute,
     }
+}
+
+/// The home folder and the user's own folders that exist, as places.
+fn folder_places(home: &Path) -> Vec<Place> {
+    let label = home.file_name().map_or_else(
+        || t!("place.profile").into_owned(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let mut places = vec![Place {
+        label,
+        path: home.to_path_buf(),
+        kind: PlaceKind::Folder(KnownFolder::Profile),
+    }];
+    let Some(config) = arke_platform::paths::roaming_root() else {
+        return places;
+    };
+    let folders = [
+        (UserDir::Desktop, "place.desktop", KnownFolder::Desktop),
+        (UserDir::Download, "place.downloads", KnownFolder::Downloads),
+        (
+            UserDir::Documents,
+            "place.documents",
+            KnownFolder::Documents,
+        ),
+        (UserDir::Pictures, "place.pictures", KnownFolder::Pictures),
+        (UserDir::Music, "place.music", KnownFolder::Music),
+        (UserDir::Videos, "place.videos", KnownFolder::Videos),
+    ];
+    for (dir, label, known) in folders {
+        // Only those there: a fresh account without `xdg-user-dirs` may have none.
+        if let Some(path) = user_dir(dir, home, &config).filter(|p| p.is_dir()) {
+            places.push(Place {
+                label: t!(label).into_owned(),
+                path,
+                kind: PlaceKind::Folder(known),
+            });
+        }
+    }
+    places
+}
+
+/// The mounts the user browses, as drives: the file system's root first, then the rest in the
+/// order they were mounted. A point mounted twice shows what is mounted last.
+fn drive_places(all: &[Mount], home: &Path) -> Vec<Place> {
+    let mut listed: Vec<&Mount> = Vec::new();
+    for mount in all.iter().filter(|m| m.is_listed(home)) {
+        listed.retain(|m| m.point != mount.point);
+        listed.push(mount);
+    }
+    listed.sort_by_key(|m| m.point != Path::new("/"));
+    listed
+        .into_iter()
+        .map(|mount| {
+            let remote = mount.is_network();
+            let label = if mount.point == Path::new("/") {
+                t!("drive.root").into_owned()
+            } else if remote {
+                mount.source.clone()
+            } else {
+                mounts::device_label(&mount.source).unwrap_or_else(|| {
+                    mount.point.file_name().map_or_else(
+                        || t!("drive.local").into_owned(),
+                        |n| n.to_string_lossy().into_owned(),
+                    )
+                })
+            };
+            // A share that doesn't answer would hold up the list, as on Windows.
+            let space = (!remote).then(|| mounts::space(&mount.point)).flatten();
+            Place {
+                label,
+                path: mount.point.clone(),
+                kind: PlaceKind::Drive { remote, space },
+            }
+        })
+        .collect()
 }
 
 impl Shell for SystemShell {
@@ -62,18 +140,47 @@ impl Shell for SystemShell {
         ])
     }
 
-    // Not ported yet.
-
     fn load_places(&self) -> Vec<Place> {
-        Unported.load_places()
+        debug_assert!(
+            !arke_core::fs::is_ui_thread(),
+            "load_places must not run on the UI thread"
+        );
+        let home = arke_platform::paths::home();
+        let mut places = folder_places(&home);
+        places.extend(drive_places(&mounts::mounts(), &home));
+        places
     }
 
-    fn open(&self, path: &Path, sort: Option<arke_core::SortSpec>) -> Result<(), ShellError> {
-        Unported.open(path, sort)
+    fn disk_spaces(&self, roots: &[PathBuf]) -> Vec<(PathBuf, (u64, u64))> {
+        let all = mounts::mounts();
+        roots
+            .iter()
+            // Never a share's: it can block.
+            .filter(|root| mounts::mount_of(&all, root).is_some_and(|m| !m.is_network()))
+            .filter_map(|root| Some((root.clone(), mounts::space(root)?)))
+            .collect()
+    }
+
+    /// On a disk of this machine: not on a mount whose files are on another.
+    fn is_local_disk(&self, path: &Path) -> bool {
+        let all = mounts::mounts();
+        let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        mounts::mount_of(&all, &real).is_some_and(|m| !m.is_network())
     }
 
     fn expand_env(&self, input: &str) -> String {
-        Unported.expand_env(input)
+        let home = arke_platform::paths::home();
+        arke_platform::linux::env::expand(
+            input,
+            |name| std::env::var(name).ok(),
+            &home.to_string_lossy(),
+        )
+    }
+
+    // Not ported yet.
+
+    fn open(&self, path: &Path, sort: Option<arke_core::SortSpec>) -> Result<(), ShellError> {
+        Unported.open(path, sort)
     }
 
     fn file_op(&self, op: &FileOp, owner: Option<WindowRef>) -> Result<OpOutcome, ShellError> {
@@ -109,10 +216,8 @@ impl Shell for SystemShell {
         Unported.clipboard_has_files()
     }
 
-    fn is_local_disk(&self, path: &Path) -> bool {
-        Unported.is_local_disk(path)
-    }
-
+    /// Not yet: global search would index every fixed disk, and its walk doesn't yet stay on one
+    /// file system (it would go into `/proc`).
     fn is_fixed_disk(&self, path: &Path) -> bool {
         Unported.is_fixed_disk(path)
     }

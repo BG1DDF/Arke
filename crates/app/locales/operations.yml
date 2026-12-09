@@ -16,6 +16,17 @@ drive.local:
   ru: "Локальный диск"
   fr: "Disque local"
   ko: "로컬 디스크"
+drive.root:
+  en: File System
+  zh-TW: 檔案系統
+  zh-CN: 文件系统
+  de: Dateisystem
+  es: Sistema de archivos
+  pt-BR: Sistema de Arquivos
+  ja: ファイルシステム
+  ru: "Файловая система"
+  fr: "Système de fichiers"
+  ko: "파일 시스템"
 drive.network:
   en: Network Drive
   zh-TW: 網路磁碟
