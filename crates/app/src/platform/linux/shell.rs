@@ -1,11 +1,16 @@
-//! [`Shell`] on Linux: local time, places and mounts are ported; everything else is still
-//! `unported/shell.rs`'s answer, passed on to it.
+//! [`Shell`] on Linux: local time, places and mounts, and opening files with their apps are
+//! ported; everything else is still `unported/shell.rs`'s answer, passed on to it.
 
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use arke_platform::linux::apps::{self, DesktopEntry};
+use arke_platform::linux::mime::MimeDb;
 use arke_platform::linux::mounts::{self, Mount};
+use arke_platform::linux::terminal::Terminal;
 use arke_platform::linux::time::{LocalTime, local_time};
 use arke_platform::linux::user_dirs::{UserDir, user_dir};
 use rust_i18n::t;
@@ -13,7 +18,7 @@ use rust_i18n::t;
 use super::super::unported::SystemShell as Unported;
 use crate::shell::{
     ClipboardFiles, FileOp, KnownFolder, OpOutcome, OpProgress, Place, PlaceKind, SettledOp, Shell,
-    ShellError, ShellMenu, Undo, WallClock, WindowRef, short_time_text,
+    ShellError, ShellMenu, TypeApp, Undo, WallClock, WindowRef, open_groups, short_time_text,
 };
 
 /// The operating system's shell on Linux. What isn't ported yet, [`Unported`] answers.
@@ -111,6 +116,82 @@ fn drive_places(all: &[Mount], home: &Path) -> Vec<Place> {
         .collect()
 }
 
+/// The type of file `path` is, and the app it opens with.
+fn default_entry(path: &Path) -> Option<DesktopEntry> {
+    let db = MimeDb::system();
+    apps::default_for(db, &db.type_of(path))
+}
+
+fn no_app() -> ShellError {
+    std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        t!("error.no_app").into_owned(),
+    )
+    .into()
+}
+
+/// The command lines that open `files` with `entry`: in a terminal when it runs in one.
+fn entry_lines(entry: &DesktopEntry, files: &[PathBuf]) -> Result<Vec<Vec<OsString>>, ShellError> {
+    let lines = apps::command_lines(entry, files);
+    if !entry.terminal {
+        return Ok(lines);
+    }
+    let terminal = Terminal::find().ok_or_else(no_terminal)?;
+    let dir = files
+        .first()
+        .and_then(|f| f.parent())
+        .map_or_else(arke_platform::paths::home, Path::to_path_buf);
+    Ok(lines.iter().map(|l| terminal.command(&dir, l)).collect())
+}
+
+fn no_terminal() -> ShellError {
+    std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        t!("error.no_terminal").into_owned(),
+    )
+    .into()
+}
+
+/// Opens `files` with `entry`, each command line started in the first file's folder.
+fn open_with(entry: &DesktopEntry, files: &[PathBuf]) -> Result<(), ShellError> {
+    let dir = files.first().and_then(|f| f.parent());
+    for line in entry_lines(entry, files)? {
+        launch(&line, dir)?;
+    }
+    Ok(())
+}
+
+/// Starts the program `line` names with the rest as its arguments, in `dir`, on its own: in a
+/// process group of its own (so it outlives Arke and doesn't get its signals), reading and
+/// writing nothing of Arke's. Returns once it has started.
+fn launch(line: &[OsString], dir: Option<&Path>) -> Result<(), ShellError> {
+    use std::os::unix::process::CommandExt as _;
+    use std::process::{Command, Stdio};
+    let (program, args) = line.split_first().ok_or_else(no_app)?;
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    if let Some(dir) = dir.filter(|d| d.is_dir()) {
+        command.current_dir(dir);
+    }
+    let mut child = command.spawn()?;
+    // Waited for on a thread of its own, so it doesn't stay a zombie while Arke runs.
+    let reaper = std::thread::Builder::new()
+        .name("launched".into())
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    if let Err(err) = reaper {
+        log::warn!("cannot wait for a launched program: {err}");
+    }
+    Ok(())
+}
+
 impl Shell for SystemShell {
     fn format_time(&self, time: SystemTime) -> String {
         local(time).map_or_default(|t| {
@@ -168,6 +249,103 @@ impl Shell for SystemShell {
         mounts::mount_of(&all, &real).is_some_and(|m| !m.is_network())
     }
 
+    fn open(&self, path: &Path, _sort: Option<arke_core::SortSpec>) -> Result<(), ShellError> {
+        debug_assert!(
+            !arke_core::fs::is_ui_thread(),
+            "open must not run on the UI thread"
+        );
+        let entry = default_entry(path).ok_or_else(no_app)?;
+        open_with(&entry, &[path.to_path_buf()])
+    }
+
+    fn open_many(
+        &self,
+        paths: &[PathBuf],
+        _sort: Option<arke_core::SortSpec>,
+    ) -> Vec<(PathBuf, ShellError)> {
+        let db = MimeDb::system();
+        let mut by_type: HashMap<String, Option<DesktopEntry>> = HashMap::new();
+        let mut entry_of = |path: &Path| {
+            let mime = db.type_of(path);
+            by_type
+                .entry(mime)
+                .or_insert_with_key(|mime| apps::default_for(db, mime))
+                .clone()
+        };
+        let entries: Vec<Option<DesktopEntry>> = paths.iter().map(|p| entry_of(p)).collect();
+        let entry_at = |path: &Path| {
+            paths
+                .iter()
+                .position(|p| p == path)
+                .and_then(|i| entries[i].clone())
+        };
+        let mut failed = Vec::new();
+        for group in open_groups(paths, |p| entry_at(p).map(|e| e.id)) {
+            let result = group
+                .first()
+                .and_then(|first| entry_at(first))
+                .ok_or_else(no_app)
+                .and_then(|entry| open_with(&entry, &group));
+            if let Err(err) = result {
+                // One error for the group, told for each of its files.
+                let text = err.to_string();
+                failed.extend(group.into_iter().map(|path| {
+                    let error = std::io::Error::other(text.clone());
+                    (path, ShellError::from(error))
+                }));
+            }
+        }
+        failed
+    }
+
+    fn default_app(&self, path: &Path) -> Option<String> {
+        default_entry(path).map(|e| e.name)
+    }
+
+    fn type_apps(&self, path: &Path, _icon_px: u32) -> Vec<TypeApp> {
+        let db = MimeDb::system();
+        apps::all_for(db, &db.type_of(path))
+            .into_iter()
+            .map(|entry| TypeApp {
+                id: entry.id,
+                name: entry.name,
+                icon: None,
+            })
+            .collect()
+    }
+
+    fn open_with_type_app(&self, path: &Path, id: &str) -> Result<bool, ShellError> {
+        let Some(entry) = apps::find(id) else {
+            return Ok(false);
+        };
+        open_with(&entry, &[path.to_path_buf()])?;
+        Ok(true)
+    }
+
+    fn run_with_files(&self, program: &Path, files: &[PathBuf]) -> Result<(), ShellError> {
+        // A desktop entry dropped on: its app opens them.
+        if program.extension().is_some_and(|e| e == "desktop") {
+            let text = std::fs::read_to_string(program)?;
+            let id = program
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned());
+            if let Some(entry) = apps::find(&id.unwrap_or_default())
+                .filter(|e| e.path == program)
+                .or_else(|| apps::parse_file(&text, program))
+            {
+                return open_with(&entry, files);
+            }
+        }
+        let mut line = vec![program.as_os_str().to_owned()];
+        line.extend(files.iter().map(|f| f.clone().into_os_string()));
+        launch(&line, program.parent())
+    }
+
+    fn open_terminal(&self, dir: &Path) -> Result<(), ShellError> {
+        let terminal = Terminal::find().ok_or_else(no_terminal)?;
+        launch(&terminal.command(dir, &[]), Some(dir))
+    }
+
     fn expand_env(&self, input: &str) -> String {
         let home = arke_platform::paths::home();
         arke_platform::linux::env::expand(
@@ -178,10 +356,6 @@ impl Shell for SystemShell {
     }
 
     // Not ported yet.
-
-    fn open(&self, path: &Path, sort: Option<arke_core::SortSpec>) -> Result<(), ShellError> {
-        Unported.open(path, sort)
-    }
 
     fn file_op(&self, op: &FileOp, owner: Option<WindowRef>) -> Result<OpOutcome, ShellError> {
         Unported.file_op(op, owner)
