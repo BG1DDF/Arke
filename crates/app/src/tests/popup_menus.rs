@@ -438,6 +438,63 @@ fn a_settings_dropdown_opened_with_the_mouse_shows_no_keyboard_cursor(cx: &mut T
     );
 }
 
+/// The font list, which is longer than the other dropdowns' lists, has the scrollbar of the other
+/// long lists (#1136): a press on its track below the thumb pages down.
+#[gpui::test]
+fn the_font_list_has_a_scrollbar(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\o");
+    let scale = cx.update(|window, _| window.scale_factor());
+    crate::popup::set_test_monitors(vec![Monitor {
+        bounds: ScreenRect::new(0, 0, 8000, 6000),
+        work: ScreenRect::new(0, 0, 8000, 6000),
+        scale,
+    }]);
+    // Tall enough that the whole Appearance page is in view.
+    cx.simulate_resize(size(px(1200.), px(3000.)));
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    settings_category(cx, &t!("settings.appearance"));
+    let panel = ws
+        .read_with(cx, |ws, _| ws.settings_panel_for_test())
+        .expect("Settings is open");
+    let names: Vec<String> = (0..120).map(|i| format!("Font {i:03}")).collect();
+    panel.update(cx, |p, cx| {
+        p.set_fonts_for_test(&names);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let button = cx.debug_bounds("font").expect("the font dropdown is drawn");
+    cx.simulate_click(button.center(), Modifiers::none());
+    cx.run_until_parked();
+    let scrolled = |cx: &mut VisualTestContext| {
+        read_settings(&ws, cx, |p, _| p.list_scroll_for_test()).expect("Settings is open")
+    };
+    let (top, max) = scrolled(cx);
+    assert_eq!(top, px(0.), "starts at the top");
+    assert!(max > px(0.), "120 fonts don't fit: {max:?}");
+
+    // The last row in view, and its right edge: the track is along the list's right side.
+    let popup = popups(cx).pop().expect("the list has a window");
+    let mut popup_cx = VisualTestContext::from_window(popup, &cx.cx);
+    popup_cx.run_until_parked();
+    let rows: Vec<_> = (0..=names.len())
+        .filter_map(|ix| {
+            let selector: &'static str = Box::leak(format!("font-{ix}").into_boxed_str());
+            popup_cx.debug_bounds(selector)
+        })
+        .collect();
+    let last = rows.last().expect("rows are drawn in the list");
+    let at = point(last.right() + px(1.), last.bottom() - px(2.));
+    popup_cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    popup_cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    popup_cx.run_until_parked();
+    cx.run_until_parked();
+    let (top, _) = scrolled(cx);
+    assert!(top > px(0.), "paged down, to {top:?}");
+}
+
 /// The › menu in the path bar opens under the bar at the › pressed, and above the bar when there
 /// is no room below, not over it. Opened with the mouse, it lights no row (the current folder is
 /// in bold); an arrow key lights the next one.
