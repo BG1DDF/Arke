@@ -2205,27 +2205,27 @@ settings.dates:
   fr: "Format de date"
   ko: "날짜 형식"
 settings.dates_short:
-  en: "Short (Today 07:49)"
-  zh-TW: "簡短（今天 07:49）"
-  zh-CN: "简短（今天 07:49）"
-  de: Kurz (Heute 07:49)
-  es: Corto (Hoy 07:49)
-  pt-BR: Curto (Hoje 07:49)
-  ja: 短い (今日 07:49)
-  ru: "Краткий (Сегодня 07:49)"
-  fr: "Court (Aujourd'hui 07:49)"
-  ko: "짧게 (오늘 07:49)"
+  en: "Short (%{example})"
+  zh-TW: "簡短（%{example}）"
+  zh-CN: "简短（%{example}）"
+  de: "Kurz (%{example})"
+  es: "Corto (%{example})"
+  pt-BR: "Curto (%{example})"
+  ja: "短い (%{example})"
+  ru: "Краткий (%{example})"
+  fr: "Court (%{example})"
+  ko: "짧게 (%{example})"
 settings.dates_full:
-  en: "Full (2026/11/11 07:49)"
-  zh-TW: "完整（2026/11/11 07:49）"
-  zh-CN: "完整（2026/11/11 07:49）"
-  de: Vollständig (11.11.2026 07:49)
-  es: Completo (11/11/2026 07:49)
-  pt-BR: Completo (11/11/2026 07:49)
-  ja: 完全 (2026/11/11 07:49)
-  ru: "Полный (11.11.2026 07:49)"
-  fr: "Complet (11/11/2026 07:49)"
-  ko: "전체 (2026/11/11 07:49)"
+  en: "Full (%{example})"
+  zh-TW: "完整（%{example}）"
+  zh-CN: "完整（%{example}）"
+  de: "Vollständig (%{example})"
+  es: "Completo (%{example})"
+  pt-BR: "Completo (%{example})"
+  ja: "完全 (%{example})"
+  ru: "Полный (%{example})"
+  fr: "Complet (%{example})"
+  ko: "전체 (%{example})"
 settings.size_units:
   en: "File size units"
   zh-TW: "檔案大小單位"
