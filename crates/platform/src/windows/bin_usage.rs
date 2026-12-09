@@ -389,6 +389,10 @@ fn worth_waiting(reading: Option<Reading>, now: Instant, deadline: Instant) -> b
 
 impl Bin {
     /// [`Tracker::usage`] for this bin.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the lock is the condition variable's, released while it waits"
+    )]
     fn usage_by(&self, deadline: Instant, stop: &dyn Fn() -> bool) -> Usage {
         /// How often `stop` is asked while waiting.
         const SLICE: Duration = Duration::from_millis(50);
