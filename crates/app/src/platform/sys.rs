@@ -225,7 +225,9 @@ pub(crate) use super::windows::run_helper;
 // programs don't have (Windows: as administrator alone, or with the RedirectionGuard an installer
 // passed on) starts again through the desktop shell; `RELAUNCHED_ARG` marks that copy.
 #[cfg(not(windows))]
-pub(crate) use super::unported::sys::{ElevationPlan, elevation_plan, start_unelevated};
+pub(crate) use super::unported::sys::{
+    ElevationPlan, desktop_user_light_theme, elevation_plan, start_unelevated,
+};
 #[cfg(not(windows))]
 pub(crate) use super::unported::sys::{
     FROM_SETUP_ARG, RELAUNCHED_ARG, remembered_redirection_policy, restart_outside_setup,
@@ -233,7 +235,7 @@ pub(crate) use super::unported::sys::{
 };
 #[cfg(windows)]
 pub(crate) use super::windows::elevation::{
-    Plan as ElevationPlan, plan as elevation_plan, start_unelevated,
+    Plan as ElevationPlan, desktop_user_light_theme, plan as elevation_plan, start_unelevated,
 };
 #[cfg(windows)]
 pub(crate) use super::windows::redirection_guard::{
