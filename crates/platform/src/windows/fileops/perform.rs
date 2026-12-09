@@ -69,7 +69,7 @@ pub fn perform_tracked(
         } => {
             use fast_recycle::Outcome;
             let mut left = Vec::new();
-            let mut batch = fast_recycle::enabled().then(fast_recycle::Batch::default);
+            let mut batch = fast_recycle::Batch::tracked(progress);
             let mut limits = fast_recycle::Limits::default();
             let mut cancelled = false;
             for path in paths {
@@ -94,6 +94,12 @@ pub fn perform_tracked(
                     Some(Outcome::Engine { measured }) => measured,
                     None => false,
                 };
+                // Cancelled while the fast path waited for the bin to be counted (#1163): this
+                // item stays where it is too.
+                if progress.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    cancelled = true;
+                    break;
+                }
                 if !measured && limits.exceeds_bin(path) {
                     too_big.push(path.clone());
                 } else {
