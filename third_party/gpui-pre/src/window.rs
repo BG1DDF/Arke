@@ -2072,7 +2072,7 @@ impl Window {
                     || scene_animation_interval.get().is_some()
                     || high_rate_input;
                 if should_draw {
-                    measure("frame duration", || {
+                    let removed = measure("frame duration", || {
                         handle
                             .update(&mut cx, |_, window, cx| {
                                 #[cfg(feature = "profiler")]
@@ -2088,6 +2088,7 @@ impl Window {
                                 window.advance_scene_animations(cx);
                                 window.present();
                                 arena_clear_needed.clear(cx);
+                                window.removed
                             })
                             .with_context(|| {
                                 format!(
@@ -2095,8 +2096,13 @@ impl Window {
                                     handle.window_id()
                                 )
                             })
-                            .log_err();
-                    })
+                            .log_err()
+                    });
+                    // The window closed itself while drawing, as a popup does once it has faded
+                    // out: it is gone, with nothing left to schedule.
+                    if removed == Some(true) {
+                        return;
+                    }
                 } else if needs_present {
                     handle
                         .update(&mut cx, |_, window, cx| {

@@ -626,6 +626,9 @@ Zed's GPUI (Apache-2.0), unchanged except for:
   `Window::new`: right after `a11y_init` the platform window is asked to show a window it kept
   hidden until then (gpui-pre-windows does, see there), and only after that are its activation,
   visibility and maximized or fullscreen state read and applied, so they are the shown window's.
+- `src/window.rs` the frame callback in `Window::new`: a window that closes itself while drawing
+  (a menu once it has faded out) ends that frame there. Upstream went on to schedule the next
+  frame for a window that was gone and logged an error each time a menu closed on Wayland.
 
 The test platform, which only builds with the `test-support` feature:
 
