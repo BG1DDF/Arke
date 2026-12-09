@@ -599,6 +599,54 @@ fn multi_select_survives_sort_and_watcher(cx: &mut TestAppContext) {
     assert!(view.update(cx, |v, _| v.selection.is_empty()));
 }
 
+/// D#1160: Ctrl+arrows, Ctrl+Home and Ctrl+End move the cursor and leave the selection as it is,
+/// so Ctrl+Space can pick items that aren't next to each other from the keyboard.
+#[gpui::test]
+fn ctrl_arrows_move_the_cursor_without_selecting(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        Path::new(r"C:\c"),
+        vec![
+            file("a.txt", 1),
+            file("b.txt", 1),
+            file("c.txt", 1),
+            file("d.txt", 1),
+            file("e.txt", 1),
+        ],
+    );
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\c");
+    wait_until(cx, &view, "load", loaded(r"C:\c"));
+
+    cx.simulate_keystrokes("down");
+    assert_eq!(view.update(cx, |v, _| selected_names(v)), ["a.txt"]);
+    cx.simulate_keystrokes("ctrl-down ctrl-down");
+    assert_eq!(view.update(cx, |v, _| v.cursor), Some(2));
+    assert_eq!(view.update(cx, |v, _| selected_names(v)), ["a.txt"]);
+    // Ctrl+Space picks the item the cursor is on, and only it.
+    cx.simulate_keystrokes("ctrl-space");
+    assert_eq!(
+        view.update(cx, |v, _| selected_names(v)),
+        ["a.txt", "c.txt"]
+    );
+    cx.simulate_keystrokes("ctrl-end");
+    assert_eq!(view.update(cx, |v, _| v.cursor), Some(4));
+    cx.simulate_keystrokes("ctrl-up");
+    assert_eq!(view.update(cx, |v, _| v.cursor), Some(3));
+    cx.simulate_keystrokes("ctrl-home ctrl-up");
+    assert_eq!(view.update(cx, |v, _| v.cursor), Some(0));
+    // Ctrl+Left and Ctrl+Right do nothing in the details view.
+    cx.simulate_keystrokes("ctrl-right ctrl-left");
+    assert_eq!(view.update(cx, |v, _| v.cursor), Some(0));
+    assert_eq!(
+        view.update(cx, |v, _| selected_names(v)),
+        ["a.txt", "c.txt"]
+    );
+    // A plain arrow goes on from the cursor and selects as before.
+    cx.simulate_keystrokes("ctrl-down down");
+    assert_eq!(view.update(cx, |v, _| selected_names(v)), ["c.txt"]);
+    assert_eq!(view.update(cx, |v, _| v.cursor), Some(2));
+}
+
 /// The profile folder under This PC is named after the account, so it isn't a second "Home".
 #[test]
 fn profile_folder_is_named_after_the_account() {
