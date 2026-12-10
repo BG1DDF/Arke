@@ -139,6 +139,14 @@ and `wayland` features, unchanged except for:
   `src/linux/x11/drag_out.rs`: an XDND source with a pointer and keyboard grab, `XdndProxy`,
   timeouts, `XdndActionList` and Escape to cancel). Upstream could only take drops. The X11 drop
   target also reads all of `XDND_DATA` (upstream cut it at 4 KiB).
+- X11 windows are opaque where a 32-bit one would stay black (`src/linux/x11/window.rs`
+  `argb_window_stays_black`, `X11WindowState::new`). Mesa before 24.0.2 presents lavapipe's
+  software frames with a PutImage of depth 24 when the X server has no DRI3 (Xvfb, a virtual
+  machine without 3D acceleration; Debian 12 and Ubuntu 22.04 ship such Mesa), which the 32-bit
+  (ARGB) window upstream always picks rejects, so nothing is ever drawn. In that case only (the
+  adapter, made early through a 1×1 probe window if no window has made it yet, is Vulkan on the
+  CPU with such a Mesa), the window takes the screen's own visual and offers no client-side
+  decorations, so the window manager draws the frame.
 
 ## gpui-pre-wgpu 0.3.14
 
