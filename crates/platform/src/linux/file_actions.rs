@@ -1,8 +1,8 @@
 //! What other file managers add to their menus, for Arke's "More options" on Linux: KDE's
 //! service menus (Dolphin's), Nemo's actions (Cinnamon's), Thunar's custom actions (`thunar.rs`),
-//! Caja's FileManager-Actions (`caja.rs`) and GNOME Files' scripts. Each kind is
-//! read from the folders its file manager reads, matched to the items as it matches them and
-//! started with them as it starts them.
+//! Caja's FileManager-Actions (`caja.rs`) and the scripts of GNOME Files, Nemo and Caja. Each
+//! kind is read from the folders its file manager reads, matched to the items as it matches them
+//! and started with them as it starts them.
 //!
 //! [`Catalog::read`] reads the files (and checks what they need installed); [`Catalog::menu`]
 //! matches them to a selection, or to a folder's empty space, and gives the rows with the command
@@ -114,6 +114,7 @@ impl Catalog {
         let installed = |program: &str| apps::find_program(program).is_some();
         let data = super::xdg::data_dirs();
         let home = super::xdg::data_home();
+        let config_home = super::xdg::config_home();
         let own = |dir: &Path| home.as_deref().is_some_and(|h| dir.starts_with(h));
 
         let mut kde = Vec::new();
@@ -139,7 +140,7 @@ impl Catalog {
         let thunar = thunar::read(&locales);
         let caja = caja::read(&locales, &installed);
 
-        let scripts = home.map_or_else(Vec::new, |h| read_scripts(&h.join("nautilus/scripts"), 0));
+        let scripts = read_all_scripts(&script_dirs(home.as_deref(), config_home.as_deref()));
         Self {
             kde,
             nemo,
@@ -1044,13 +1045,80 @@ fn exits_zero(program: &Path) -> bool {
     }
 }
 
-// GNOME Files' scripts.
+// The scripts of GNOME Files, Nemo and Caja.
 
-/// An executable file of `nautilus/scripts`, or a folder of them.
+/// An executable file of a scripts folder, or a folder of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Script {
     File { name: String, path: PathBuf },
     Folder { name: String, children: Vec<Self> },
+}
+
+impl Script {
+    fn name(&self) -> &str {
+        match self {
+            Self::File { name, .. } | Self::Folder { name, .. } => name,
+        }
+    }
+}
+
+/// The file managers whose scripts run with the selection, as each names its variables
+/// (`NAUTILUS_SCRIPT_SELECTED_FILE_PATHS`...). Every script gets all of them, so one copied or
+/// linked from another file manager's folder finds its own.
+const SCRIPT_VARIABLES: [&str; 3] = ["NAUTILUS", "NEMO", "CAJA"];
+
+/// The folders of scripts, in the order their scripts win a name both have: GNOME Files'
+/// (`~/.local/share/nautilus/scripts`), Nemo's (`~/.local/share/nemo/scripts`) and Caja's
+/// (`~/.config/caja/scripts`).
+fn script_dirs(data_home: Option<&Path>, config_home: Option<&Path>) -> Vec<PathBuf> {
+    let data = data_home
+        .into_iter()
+        .flat_map(|h| [h.join("nautilus/scripts"), h.join("nemo/scripts")]);
+    let config = config_home.map(|h| h.join("caja/scripts"));
+    data.chain(config).collect()
+}
+
+/// The scripts of every folder in `dirs`, as one menu: a folder linked to another is read once,
+/// a name two of them have shows once (the first folder's), and subfolders of the same name are
+/// merged.
+fn read_all_scripts(dirs: &[PathBuf]) -> Vec<Script> {
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut out = Vec::new();
+    for dir in dirs {
+        let Ok(real) = dir.canonicalize() else {
+            continue;
+        };
+        if seen.contains(&real) {
+            continue;
+        }
+        seen.push(real);
+        merge_scripts(&mut out, read_scripts(dir, 0));
+    }
+    out
+}
+
+/// Adds `more` to `into`, by name: a folder both have takes both's scripts, anything else
+/// already there stays.
+fn merge_scripts(into: &mut Vec<Script>, more: Vec<Script>) {
+    for script in more {
+        let same = into.iter_mut().find(|s| s.name() == script.name());
+        match (same, script) {
+            (None, script) => into.push(script),
+            (
+                Some(Script::Folder { children, .. }),
+                Script::Folder {
+                    children: theirs, ..
+                },
+            ) => merge_scripts(children, theirs),
+            (Some(_), _) => {}
+        }
+    }
+    sort_scripts(into);
+}
+
+/// By name, as the file managers list them.
+fn sort_scripts(scripts: &mut [Script]) {
+    scripts.sort_by_cached_key(|s| s.name().to_lowercase());
 }
 
 /// The scripts in `dir`, by name: executable files, and folders that hold some, not hidden.
@@ -1078,14 +1146,12 @@ fn read_scripts(dir: &Path, depth: usize) -> Vec<Script> {
             }
         })
         .collect();
-    out.sort_by_cached_key(|s| match s {
-        Script::File { name, .. } | Script::Folder { name, .. } => name.to_lowercase(),
-    });
+    sort_scripts(&mut out);
     out
 }
 
 /// The scripts' rows: each runs with the selected paths as its arguments, in the folder, with
-/// the variables GNOME Files sets for it.
+/// the variables GNOME Files, Nemo and Caja set for it ([`SCRIPT_VARIABLES`]).
 fn script_rows(scripts: &[Script], selection: &Selection<'_>) -> Vec<Entry> {
     let joined = |each: &dyn Fn(&Item) -> OsString| {
         let mut all = OsString::new();
@@ -1095,20 +1161,19 @@ fn script_rows(scripts: &[Script], selection: &Selection<'_>) -> Vec<Entry> {
         }
         all
     };
-    let env = vec![
-        (
-            "NAUTILUS_SCRIPT_SELECTED_FILE_PATHS".to_owned(),
-            joined(&|i| i.path.clone().into_os_string()),
-        ),
-        (
-            "NAUTILUS_SCRIPT_SELECTED_URIS".to_owned(),
-            joined(&|i| file_uri(&i.path).into()),
-        ),
-        (
-            "NAUTILUS_SCRIPT_CURRENT_URI".to_owned(),
-            file_uri(selection.folder).into(),
-        ),
-    ];
+    let paths = joined(&|i| i.path.clone().into_os_string());
+    let uris = joined(&|i| file_uri(&i.path).into());
+    let current: OsString = file_uri(selection.folder).into();
+    let env: Vec<(String, OsString)> = SCRIPT_VARIABLES
+        .iter()
+        .flat_map(|kind| {
+            [
+                (format!("{kind}_SCRIPT_SELECTED_FILE_PATHS"), paths.clone()),
+                (format!("{kind}_SCRIPT_SELECTED_URIS"), uris.clone()),
+                (format!("{kind}_SCRIPT_CURRENT_URI"), current.clone()),
+            ]
+        })
+        .collect();
     scripts
         .iter()
         .map(|script| match script {
@@ -1630,7 +1695,85 @@ Dependencies=gnome-disk-image-mounter;
             var("NAUTILUS_SCRIPT_CURRENT_URI").as_deref(),
             Some("file:///p")
         );
+        // A script made for Nemo or Caja finds its own.
+        for kind in ["NEMO", "CAJA"] {
+            assert_eq!(
+                var(&format!("{kind}_SCRIPT_SELECTED_FILE_PATHS")).as_deref(),
+                Some("/p/a b.png\n")
+            );
+            assert_eq!(
+                var(&format!("{kind}_SCRIPT_SELECTED_URIS")).as_deref(),
+                Some("file:///p/a%20b.png\n")
+            );
+            assert_eq!(
+                var(&format!("{kind}_SCRIPT_CURRENT_URI")).as_deref(),
+                Some("file:///p")
+            );
+        }
         assert_eq!(super::tests::label(&children[1]), "git");
+    }
+
+    #[test]
+    fn scripts_of_gnome_files_nemo_and_caja_show_once() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("share");
+        let config = tmp.path().join("config");
+        let script = |path: &Path| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let nautilus = data.join("nautilus/scripts");
+        script(&nautilus.join("Resize"));
+        script(&nautilus.join("tools/Zip"));
+        // Caja's: one of the same name, its own, and more in a folder GNOME Files has too.
+        let caja = config.join("caja/scripts");
+        script(&caja.join("Resize"));
+        script(&caja.join("Mail"));
+        script(&caja.join("tools/Hash"));
+        // Nemo's is a link to GNOME Files' folder, as people share one: read once.
+        std::fs::create_dir_all(data.join("nemo")).unwrap();
+        std::os::unix::fs::symlink(&nautilus, data.join("nemo/scripts")).unwrap();
+
+        let dirs = script_dirs(Some(&data), Some(&config));
+        assert_eq!(
+            dirs,
+            [
+                data.join("nautilus/scripts"),
+                data.join("nemo/scripts"),
+                config.join("caja/scripts")
+            ]
+        );
+        let scripts = read_all_scripts(&dirs);
+        assert_eq!(
+            scripts,
+            [
+                Script::File {
+                    name: "Mail".into(),
+                    path: caja.join("Mail")
+                },
+                Script::File {
+                    name: "Resize".into(),
+                    path: nautilus.join("Resize")
+                },
+                Script::Folder {
+                    name: "tools".into(),
+                    children: vec![
+                        Script::File {
+                            name: "Hash".into(),
+                            path: caja.join("tools/Hash")
+                        },
+                        Script::File {
+                            name: "Zip".into(),
+                            path: nautilus.join("tools/Zip")
+                        },
+                    ],
+                },
+            ]
+        );
+        assert!(read_all_scripts(&[tmp.path().join("missing")]).is_empty());
     }
 
     #[test]
