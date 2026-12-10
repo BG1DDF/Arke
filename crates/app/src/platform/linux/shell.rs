@@ -494,6 +494,37 @@ impl Shell for SystemShell {
         )
     }
 
+    /// The trash of the freedesktop.org specification (`trash.rs`).
+    fn has_recycle_bin(&self, path: &Path) -> bool {
+        super::trash::has_bin(path)
+    }
+
+    fn recycle_bin(
+        &self,
+        found: &mut dyn FnMut(Vec<crate::shell::RecycledItem>) -> bool,
+    ) -> Result<(), ShellError> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        super::trash::list(found)
+    }
+
+    fn recycle_restore(
+        &self,
+        items: &[crate::shell::RecycledItem],
+        _owner: Option<WindowRef>,
+    ) -> Result<OpOutcome, ShellError> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        super::trash::restore(items)
+    }
+
+    fn recycle_purge(
+        &self,
+        items: &[crate::shell::RecycledItem],
+        progress: &OpProgress,
+    ) -> Result<OpOutcome, ShellError> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        super::trash::purge(items, progress)
+    }
+
     // Not ported yet.
 
     fn file_op(&self, op: &FileOp, owner: Option<WindowRef>) -> Result<OpOutcome, ShellError> {

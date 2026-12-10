@@ -5,6 +5,7 @@
 pub(crate) mod http;
 pub(crate) mod shell;
 pub(crate) mod sys;
+mod trash;
 
 pub(crate) use super::unported::{SharedTexture, VirtualDrop, takeover, tray};
 pub(crate) use shell::SystemShell;

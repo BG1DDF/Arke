@@ -15,5 +15,6 @@ pub mod mount_watch;
 pub mod mounts;
 pub mod terminal;
 pub mod time;
+pub mod trash;
 pub mod user_dirs;
 pub mod xdg;
