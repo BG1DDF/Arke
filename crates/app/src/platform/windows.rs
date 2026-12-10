@@ -630,6 +630,16 @@ fn disk_space(root: &[u16]) -> Option<(u64, u64)> {
     (total > 0).then_some((free, total))
 }
 
+/// Bytes this user may still write on the drive holding the existing folder `dir` (quotas
+/// included). Can block on a network drive: not for the UI thread.
+pub(crate) fn free_space(dir: &Path) -> Option<u64> {
+    let dir = arke_core::wide(dir.as_os_str());
+    let mut free = 0u64;
+    // SAFETY: dir is NUL-terminated; the out pointer is valid.
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(dir.as_ptr()), Some(&raw mut free), None, None) }.ok()?;
+    Some(free)
+}
+
 /// The ProgID of the program `path` opens with by default, for its extension and the user's
 /// choice. `None` without an extension or an association. Reads the registry; not for the UI
 /// thread.

@@ -202,6 +202,12 @@ pub(crate) use super::unported::sys::cloud_files_available;
 #[cfg(windows)]
 pub(crate) use super::windows::cloud::available as cloud_files_available;
 
+// The room left on the drive holding a folder (extracting stops before it fills a drive)
+#[cfg(not(windows))]
+pub(crate) use super::unported::sys::free_space;
+#[cfg(windows)]
+pub(crate) use super::windows::free_space;
+
 // Tests: a temp folder whose path is longer than `MAX_PATH`, and the profile folder's label.
 #[cfg(all(windows, test))]
 pub(crate) use super::windows::{long_tempdir, profile_label};

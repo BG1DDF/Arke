@@ -309,6 +309,7 @@ fn app_main(mut args: Args) {
     theme::set_mica_available(use_mica());
     // From here any filesystem call on this thread trips a debug assertion.
     arke_core::fs::mark_ui_thread();
+    arke_core::archive::set_free_space(platform::sys::free_space);
 
     // Relative paths resolve against the launching process's cwd, so make them absolute before
     // handing off. std::path::absolute is string handling only (GetFullPathNameW) and never touches

@@ -281,6 +281,11 @@ pub(crate) fn is_network_path(_path: &Path) -> bool {
     false
 }
 
+/// The room left on the drive holding `dir`: not known here.
+pub(crate) fn free_space(_dir: &Path) -> Option<u64> {
+    None
+}
+
 /// Network paths: no mapped drives to resolve, and whether a server answers isn't known.
 pub(crate) struct SystemNetProbe;
 
