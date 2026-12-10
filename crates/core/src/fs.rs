@@ -115,6 +115,14 @@ pub trait Fs: Send + Sync + 'static {
         let _ = path;
         None
     }
+    /// Whether names in `folder` match whatever their letter case, so that `a.txt` and `A.TXT`
+    /// are one item there and a copy of one meets the other. The default is the system's rule:
+    /// yes on Windows, no elsewhere. Asks the file system on Linux, where a FAT or exFAT disk, a
+    /// Windows share or a casefolded folder matches names that way.
+    fn folds_case(&self, folder: &Path) -> bool {
+        let _ = folder;
+        cfg!(windows)
+    }
     /// Watches a directory (non-recursive). Dropping the returned value stops watching.
     fn watch(&self, path: &Path, on_event: WatchCallback) -> io::Result<Box<dyn Send>>;
     /// Like [`Fs::watch`], but a change may say what the item is now ([`Change::Present`]) or
@@ -226,6 +234,52 @@ pub(crate) fn debug_assert_not_ui_thread(op: &str, path: &Path) {
     );
 }
 
+/// Whether the file system `folder` is on matches names whatever their case ([`Fs::folds_case`]):
+/// FAT, exFAT and Windows shares do, as does a folder casefolded on ext4 or F2FS. NTFS mounted by
+/// ntfs3 or ntfs-3g tells case apart, as Linux asks of it. A folder that can't be asked doesn't.
+#[cfg(target_os = "linux")]
+fn folds_case(folder: &Path) -> bool {
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::ffi::OsStrExt as _;
+    /// `statfs` magic numbers (`linux/magic.h`, `fs/smb/client/cifsglob.h`).
+    const MSDOS: u32 = 0x4d44;
+    const EXFAT: u32 = 0x2011_bab0;
+    const CIFS: u32 = 0xff53_4d42;
+    const SMB2: u32 = 0xfe53_4d42;
+    const SMB: u32 = 0x517b;
+    /// `FS_CASEFOLD_FL` (`linux/fs.h`): the folder's names match whatever their case.
+    const CASEFOLD: libc::c_int = 0x4000_0000;
+    let Ok(c_path) = std::ffi::CString::new(folder.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut stat = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `c_path` is a NUL-terminated string alive for the call, and `stat` has room for
+    // the `statfs` the kernel writes.
+    if unsafe { libc::statfs(c_path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    // SAFETY: `statfs` returned 0, so it wrote the whole struct.
+    let stat = unsafe { stat.assume_init() };
+    // The type is 32 bits whatever the width of `f_type` (signed on some targets).
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "statfs magic numbers are 32-bit; the field's width and sign vary by target"
+    )]
+    let kind = stat.f_type as u32;
+    if matches!(kind, MSDOS | EXFAT | CIFS | SMB2 | SMB) {
+        return true;
+    }
+    let Ok(dir) = std::fs::File::open(folder) else {
+        return false;
+    };
+    let mut flags: libc::c_int = 0;
+    // SAFETY: the descriptor is the open folder's, alive for the call, and `flags` is the int
+    // FS_IOC_GETFLAGS writes.
+    let asked = unsafe { libc::ioctl(dir.as_raw_fd(), libc::FS_IOC_GETFLAGS, &raw mut flags) };
+    asked == 0 && flags & CASEFOLD != 0
+}
+
 /// Real file system: std::fs + notify.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RealFs;
@@ -269,6 +323,12 @@ impl Fs for RealFs {
         let listed = crate::winfs::listed_name(path)?;
         (path.file_name() != Some(listed.as_os_str()))
             .then(|| listed.to_string_lossy().into_owned())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn folds_case(&self, folder: &Path) -> bool {
+        debug_assert_not_ui_thread("folds_case", folder);
+        folds_case(folder)
     }
 
     fn read(&self, path: &Path, max_len: u64) -> io::Result<Vec<u8>> {
@@ -620,6 +680,37 @@ mod inode_order_tests {
             .map(|item| item.unwrap().ino())
             .collect();
         assert_eq!(streamed, listed);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod folds_case_tests {
+    use super::*;
+
+    /// The usual Linux file systems tell case apart; a folder that can't be asked counts as
+    /// one that does, never as one where a copy may land on another item.
+    #[test]
+    fn linux_file_systems_tell_case_apart() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(!RealFs.folds_case(tmp.path()));
+        assert!(!RealFs.folds_case(&tmp.path().join("missing")));
+        assert!(!RealFs.folds_case(Path::new("/proc")));
+    }
+
+    /// A FAT disk matches names whatever their case. The EFI system partition is one, where a
+    /// machine has it mounted.
+    #[test]
+    fn a_fat_disk_folds_case() {
+        let efi = Path::new("/boot/efi");
+        let on_fat = std::fs::read_to_string("/proc/self/mounts").is_ok_and(|mounts| {
+            mounts.lines().any(|line| {
+                let mut fields = line.split(' ').skip(1);
+                (fields.next(), fields.next()) == (Some("/boot/efi"), Some("vfat"))
+            })
+        });
+        if on_fat {
+            assert!(RealFs.folds_case(efi));
+        }
     }
 }
 
