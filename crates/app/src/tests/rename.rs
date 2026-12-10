@@ -221,10 +221,11 @@ fn new_folder_gets_unique_name_and_starts_rename(cx: &mut TestAppContext) {
     );
 }
 
-/// Multi-item rename: items renamed in display order to "name (1)", "name (2)", ... keeping
-/// extensions, sent as one operation.
+/// Multi-item rename: items keep their extensions and are sent as one operation. A folder, a
+/// .jpg and a .png can all take the name, so none is numbered, as in File Explorer (#1173); the
+/// numbering itself is `ops::batch_names`'s test.
 #[gpui::test]
-fn renaming_several_items_numbers_them(cx: &mut TestAppContext) {
+fn renaming_several_items_names_them_all(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     let dir_path = Path::new(r"C:b");
     fs.insert_dir(
@@ -251,9 +252,9 @@ fn renaming_several_items_numbers_them(cx: &mut TestAppContext) {
         shell.ops(),
         [FileOp::RenameMany {
             items: vec![
-                (b.join("album"), "trip (1)".into()),
-                (b.join("a.jpg"), "trip (2).jpg".into()),
-                (b.join("b.png"), "trip (3).png".into()),
+                (b.join("album"), "trip".into()),
+                (b.join("a.jpg"), "trip.jpg".into()),
+                (b.join("b.png"), "trip.png".into()),
             ],
         }]
     );
