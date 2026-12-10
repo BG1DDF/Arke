@@ -44,7 +44,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use arke_core::failure::FailReason;
@@ -622,7 +622,9 @@ fn place(
     if items.len() > MAX_ITEMS || replaced.len() > MAX_ITEMS || emptied.len() > MAX_ITEMS {
         return Err("too many items".into());
     }
-    let of_sources = |path: &Path| sources.iter().any(|s| path.starts_with(s));
+    // One look per folder above a path, not one per source: a request may hold many of each.
+    let source_set: HashSet<&Path> = sources.iter().map(PathBuf::as_path).collect();
+    let of_sources = |path: &Path| path.ancestors().any(|a| source_set.contains(a));
     let in_dest = |path: &Path| path.starts_with(dest);
     let mut placed = Vec::with_capacity(items.len());
     for item in items {
@@ -710,16 +712,34 @@ fn lookups(op: &SettledOp) -> Vec<(&Path, bool)> {
 /// link, can be changed by someone other than root and `requester` (who could swap it for a link
 /// to anywhere while the operation runs), or isn't there; or, copied or moved, because they
 /// belong to someone else ([`foreign_sources`]). Empty when all of them are safe.
-pub fn place_failures(op: &SettledOp, requester: u32) -> Vec<ItemFailure> {
+/// `None` when `cancel` was set meanwhile (a long selection takes a while to look at).
+pub fn place_failures(
+    op: &SettledOp,
+    requester: u32,
+    cancel: &AtomicBool,
+) -> Option<Vec<ItemFailure>> {
     let trust = Trust::of(requester);
-    let mut failures = unsafe_lookups(op, &trust);
-    for path in foreign_sources(op, &trust) {
-        if !failures.iter().any(|f: &ItemFailure| f.path == path) {
-            let denied = io::Error::from_raw_os_error(libc::EPERM);
-            failures.push(file_ops::failure(path.to_path_buf(), &denied));
+    let mut failures = Failures::default();
+    unsafe_lookups(op, &trust, cancel, &mut failures)?;
+    for path in foreign_sources(op, &trust, cancel)? {
+        failures.add(path, &io::Error::from_raw_os_error(libc::EPERM));
+    }
+    Some(failures.list)
+}
+
+/// The items refused so far, each once.
+#[derive(Default)]
+struct Failures {
+    list: Vec<ItemFailure>,
+    paths: HashSet<PathBuf>,
+}
+
+impl Failures {
+    fn add(&mut self, path: &Path, error: &io::Error) {
+        if self.paths.insert(path.to_path_buf()) {
+            self.list.push(file_ops::failure(path.to_path_buf(), error));
         }
     }
-    failures
 }
 
 /// The items of a copy or move that belong to someone other than root and the requester. Moved
@@ -727,30 +747,50 @@ pub fn place_failures(op: &SettledOp, requester: u32) -> Vec<ItemFailure> {
 /// bob's moved from `/tmp` into `/etc`, still bob's to change); copied, it would be read with
 /// root's rights. The requester's own items go as they are: a move keeps them theirs, as
 /// `sudo mv` does.
-fn foreign_sources<'a>(op: &'a SettledOp, trust: &Trust) -> Vec<&'a Path> {
+fn foreign_sources<'a>(
+    op: &'a SettledOp,
+    trust: &Trust,
+    cancel: &AtomicBool,
+) -> Option<Vec<&'a Path>> {
     let (FileOp::Copy { sources, .. } | FileOp::Move { sources, .. }) = &op.op else {
-        return Vec::new();
+        return Some(Vec::new());
     };
     let mut seen = HashSet::new();
-    sources
+    let mut foreign = Vec::new();
+    for path in sources
         .iter()
         .chain(op.items.iter().map(|item| &item.source))
-        .map(PathBuf::as_path)
-        .filter(|path| seen.insert(*path))
-        .filter(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| !trust.owns(&meta)))
-        .collect()
+    {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        if seen.insert(path.as_path())
+            && std::fs::symlink_metadata(path).is_ok_and(|meta| !trust.owns(&meta))
+        {
+            foreign.push(path.as_path());
+        }
+    }
+    Some(foreign)
 }
 
-/// The paths of `op` found through a folder that isn't safe ([`trusted_folder`]).
-fn unsafe_lookups(op: &SettledOp, trust: &Trust) -> Vec<ItemFailure> {
+/// Adds to `failures` the paths of `op` found through a folder that isn't safe
+/// ([`trusted_folder`]), each folder looked at once. `None` when cancelled.
+fn unsafe_lookups(
+    op: &SettledOp,
+    trust: &Trust,
+    cancel: &AtomicBool,
+    failures: &mut Failures,
+) -> Option<()> {
     let mut known: HashMap<PathBuf, Result<(), io::Error>> = HashMap::new();
-    let mut failures = Vec::new();
     for (path, whole) in lookups(op) {
         let folder = if whole {
             path
         } else {
             path.parent().unwrap_or(path)
         };
+        if !known.contains_key(folder) && cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let verdict = known
             .entry(folder.to_path_buf())
             .or_insert_with(|| trusted_folder(folder, trust));
@@ -759,12 +799,10 @@ fn unsafe_lookups(op: &SettledOp, trust: &Trust) -> Vec<ItemFailure> {
                 || io::Error::new(error.kind(), error.to_string()),
                 io::Error::from_raw_os_error,
             );
-            if !failures.iter().any(|f: &ItemFailure| f.path == path) {
-                failures.push(file_ops::failure(path.to_path_buf(), &error));
-            }
+            failures.add(path, &error);
         }
     }
-    failures
+    Some(())
 }
 
 /// Who may change what the helper goes through: root, the user who asked, and the groups only
@@ -1178,21 +1216,9 @@ pub fn serve(
             return send(&mut output, &FromHelper::Done(Outcome::Refused { why }));
         }
     };
-    let checked = match decode::<ToHelper>(&line) {
-        Some(ToHelper::Run(request)) => settle(*request),
-        _ => Err("not a request".to_owned()),
-    };
-    let (op, words) = match checked {
-        Ok(checked) => checked,
-        Err(why) => return send(&mut output, &FromHelper::Done(Outcome::Refused { why })),
-    };
-    let unsafe_places = place_failures(&op, requester);
-    if !unsafe_places.is_empty() {
-        let failed = unsafe_places.iter().map(WireFailure::of).collect();
-        return send(&mut output, &FromHelper::Done(Outcome::Items { failed }));
-    }
     let progress = Arc::new(OpProgress::default());
     {
+        // From here a cancel counts, while the request is looked at too.
         let progress = Arc::clone(&progress);
         crate::spawn_thread("admin-input", move || {
             // Anything but a cancel is ignored; the end of the input (Arke gone) cancels too.
@@ -1203,6 +1229,21 @@ pub fn serve(
             }
             progress.cancel.store(true, Ordering::Relaxed);
         });
+    }
+    let checked = match decode::<ToHelper>(&line) {
+        Some(ToHelper::Run(request)) => settle(*request),
+        _ => Err("not a request".to_owned()),
+    };
+    let (op, words) = match checked {
+        Ok(checked) => checked,
+        Err(why) => return send(&mut output, &FromHelper::Done(Outcome::Refused { why })),
+    };
+    let Some(unsafe_places) = place_failures(&op, requester, &progress.cancel) else {
+        return send(&mut output, &FromHelper::Done(Outcome::Cancelled));
+    };
+    if !unsafe_places.is_empty() {
+        let failed = unsafe_places.iter().map(WireFailure::of).collect();
+        return send(&mut output, &FromHelper::Done(Outcome::Items { failed }));
     }
     let (tx, rx) = flume::bounded(1);
     {
@@ -1630,12 +1671,14 @@ mod tests {
             trusted_folder(&open.join("in"), &trust).is_err(),
             "anyone may write there"
         );
-        let failures = place_failures(
-            &SettledOp::plain(FileOp::Delete {
-                paths: vec![open.join("in").join("x"), mine.join("a")],
-                recycle: false,
-            }),
-            me,
+        let delete = SettledOp::plain(FileOp::Delete {
+            paths: vec![open.join("in").join("x"), mine.join("a")],
+            recycle: false,
+        });
+        let failures = place_failures(&delete, me, &AtomicBool::new(false)).unwrap();
+        assert!(
+            place_failures(&delete, me, &AtomicBool::new(true)).is_none(),
+            "cancelled"
         );
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].path, open.join("in").join("x"));
@@ -1754,15 +1797,22 @@ mod tests {
             },
         ] {
             let op = settled(op);
-            assert!(foreign_sources(&op, &mine).is_empty());
-            assert_eq!(foreign_sources(&op, &someone), [file.as_path()]);
+            let go = AtomicBool::new(false);
+            assert_eq!(foreign_sources(&op, &mine, &go), Some(vec![]));
+            assert_eq!(
+                foreign_sources(&op, &someone, &go),
+                Some(vec![file.as_path()])
+            );
+            assert_eq!(foreign_sources(&op, &someone, &AtomicBool::new(true)), None);
         }
+        let go = AtomicBool::new(false);
         let delete = settled(FileOp::Delete {
             paths: vec![file],
             recycle: false,
         });
-        assert!(
-            foreign_sources(&delete, &someone).is_empty(),
+        assert_eq!(
+            foreign_sources(&delete, &someone, &go),
+            Some(vec![]),
             "only copies and moves"
         );
         let roots = settled(FileOp::Copy {
@@ -1770,8 +1820,41 @@ mod tests {
             dest: PathBuf::from("/tmp"),
         });
         if fs::symlink_metadata("/etc/hostname").is_ok_and(|m| m.uid() == 0) {
-            assert!(foreign_sources(&roots, &someone).is_empty(), "root's");
+            assert_eq!(
+                foreign_sources(&roots, &someone, &go),
+                Some(vec![]),
+                "root's"
+            );
         }
+    }
+
+    /// A large request is checked in time proportional to its size: as root, before anything
+    /// runs, many sources and many items must not multiply.
+    #[test]
+    fn large_requests_are_checked_quickly() {
+        let n = 100_000;
+        let sources: Vec<PathBuf> = (0..n)
+            .map(|i| PathBuf::from(format!("/home/me/src/{i}")))
+            .collect();
+        let op = SettledOp::unchecked(FileOp::Copy {
+            sources,
+            dest: PathBuf::from("/opt/dest"),
+        });
+        let started = std::time::Instant::now();
+        let settled = through(request(&op, "").unwrap()).unwrap();
+        assert_eq!(settled.items.len(), n);
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+        let mut failures = Failures::default();
+        for _ in 0..3 {
+            for item in &settled.items {
+                failures.add(&item.source, &io::Error::from_raw_os_error(libc::EPERM));
+            }
+        }
+        assert_eq!(failures.list.len(), n, "each once");
     }
 
     /// The requester's own group is only theirs when no other user has it as their primary
