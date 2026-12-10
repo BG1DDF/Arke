@@ -147,6 +147,9 @@ and `wayland` features, unchanged except for:
   adapter, made early through a 1×1 probe window if no window has made it yet, is Vulkan on the
   CPU with such a Mesa), the window takes the screen's own visual and offers no client-side
   decorations, so the window manager draws the frame.
+- No X input method server is not an error (`src/linux/x11/client.rs` `take_xim`). Upstream logged
+  "bug: XIM connection not set" on every focus change and click when none runs (a desktop without
+  IBus or Fcitx, or one whose server went away); now the input method is just skipped.
 
 ## gpui-pre-wgpu 0.3.14
 

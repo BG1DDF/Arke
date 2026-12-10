@@ -1980,11 +1980,9 @@ impl X11ClientState {
     }
 
     fn take_xim(&mut self) -> Option<(X11rbClient<Rc<XCBConnection>>, XimHandler)> {
-        let ximc = self
-            .ximc
-            .take()
-            .ok_or(anyhow!("bug: XIM connection not set"))
-            .log_err()?;
+        // No connection is no input method server (none runs, or it went away): nothing to do,
+        // and nothing to log on every focus change.
+        let ximc = self.ximc.take()?;
         if let Some(xim_handler) = self.xim_handler.take() {
             Some((ximc, xim_handler))
         } else {
