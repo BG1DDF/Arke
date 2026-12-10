@@ -382,8 +382,9 @@ fn value_of(args: &[String], name: &str) -> Option<String> {
 /// `about.hbs`. The exe embeds it (Settings › About › Licenses) and each release carries it.
 const LICENSES: &str = "THIRD_PARTY_LICENSES.md";
 
-/// Regenerates `THIRD_PARTY_LICENSES.md` for the crates in arke.exe (offline: only the license
-/// files in the local registry, so the output depends on nothing but `Cargo.lock`).
+/// Regenerates `THIRD_PARTY_LICENSES.md` for the crates in arke.exe, and after them those only
+/// Linux's video host `arke-video-host` has (offline: only the license files in the local
+/// registry, so the output depends on nothing but `Cargo.lock`).
 fn cmd_licenses() -> Result<()> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     // cargo-about reads `cargo metadata` for every platform, so crates a Windows build never
@@ -394,30 +395,98 @@ fn cmd_licenses() -> Result<()> {
         .status()
         .with_context(|| format!("running {cargo} fetch"))?;
     ensure!(fetched.success(), "cargo fetch failed");
-    let status = Command::new(&cargo)
-        .args([
-            "about",
-            "generate",
-            "--locked",
-            "--offline",
-            "--fail",
-            "-c",
-            "about.toml",
-            "-m",
-            "crates/app/Cargo.toml",
-            "-o",
-            LICENSES,
-            "about.hbs",
-        ])
-        .current_dir(root())
-        .status()
-        .with_context(|| format!("running {cargo} about"))?;
-    ensure!(
-        status.success(),
-        "cargo about failed; install it with: cargo install cargo-about --locked --features cli"
-    );
+    let about = |manifest: &str, out: &[&str]| -> Result<()> {
+        let status = Command::new(&cargo)
+            .args([
+                "about",
+                "generate",
+                "--locked",
+                "--offline",
+                "--fail",
+                "-c",
+                "about.toml",
+                "-m",
+                manifest,
+            ])
+            .args(out)
+            .current_dir(root())
+            .status()
+            .with_context(|| format!("running {cargo} about"))?;
+        ensure!(
+            status.success(),
+            "cargo about failed; install it with: cargo install cargo-about --locked --features cli"
+        );
+        Ok(())
+    };
+    about("crates/app/Cargo.toml", &["-o", LICENSES, "about.hbs"])?;
+    let json = |manifest: &str| -> Result<serde_json::Value> {
+        let dir = std::env::temp_dir().join(format!("arke-about-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let out = dir.join("about.json");
+        let path = out.to_string_lossy().into_owned();
+        let ran = about(manifest, &["--format", "json", "-o", &path]);
+        let text = ran.and_then(|()| Ok(std::fs::read_to_string(&out)?));
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(serde_json::from_str(&text?)?)
+    };
+    let app = json("crates/app/Cargo.toml")?;
+    let host = json("crates/video-host/Cargo.toml")?;
+    let mut text = std::fs::read_to_string(root().join(LICENSES))?;
+    text.push_str(&host_only_licenses(&app, &host));
+    std::fs::write(root().join(LICENSES), text)?;
     println!("wrote {LICENSES}");
     Ok(())
+}
+
+/// The section of `THIRD_PARTY_LICENSES.md` for the crates in cargo-about's `host` listing
+/// (`--format json`) that `app`'s hasn't, laid out as `about.hbs` lays out the others.
+fn host_only_licenses(app: &serde_json::Value, host: &serde_json::Value) -> String {
+    use std::fmt::Write as _;
+
+    let crate_of = |user: &serde_json::Value| {
+        let c = &user["crate"];
+        (
+            c["name"].as_str().unwrap_or_default().to_owned(),
+            c["version"].as_str().unwrap_or_default().to_owned(),
+        )
+    };
+    let licenses =
+        |about: &serde_json::Value| about["licenses"].as_array().cloned().unwrap_or_default();
+    let in_app: std::collections::HashSet<_> = licenses(app)
+        .iter()
+        .flat_map(|l| l["used_by"].as_array().cloned().unwrap_or_default())
+        .map(|u| crate_of(&u))
+        .collect();
+    let mut out = String::from(
+        "\n# Also in arke-video-host\n\nLinux's video player (`arke-video-host`, beside `arke`) \
+         also includes these crates.\n",
+    );
+    let mut any = false;
+    for license in licenses(host) {
+        let users: Vec<_> = license["used_by"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|u| !in_app.contains(&crate_of(u)))
+            .collect();
+        if users.is_empty() {
+            continue;
+        }
+        any = true;
+        let name = license["name"].as_str().unwrap_or_default();
+        let _ = write!(out, "\n## {name}\n\nUsed by:\n\n");
+        for user in &users {
+            let (crate_name, version) = crate_of(user);
+            let _ = match user["crate"]["repository"].as_str() {
+                Some(repo) => writeln!(out, "- {crate_name} {version} ({repo})"),
+                None => writeln!(out, "- {crate_name} {version}"),
+            };
+        }
+        let text = license["text"].as_str().unwrap_or_default();
+        let _ = write!(out, "\n````text\n{text}\n````\n");
+    }
+    if any { out } else { String::new() }
 }
 
 /// Full version for this build.
