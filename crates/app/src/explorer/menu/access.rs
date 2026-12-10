@@ -8,7 +8,7 @@ use super::{MenuCommand, MenuEntry};
 use crate::shell::Access;
 
 /// Whether `locale` writes the key after the text, as `(C)`, not under a letter of it.
-fn writes_key_after(locale: &str) -> bool {
+pub(super) fn writes_key_after(locale: &str) -> bool {
     locale.starts_with("zh") || locale.starts_with("ja") || locale.starts_with("ko")
 }
 
