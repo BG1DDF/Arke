@@ -25,6 +25,9 @@
 //!   so the engine's lookups by path, after the check, go where the check went. Inside the
 //!   items, the engine reads and deletes through open folders and follows no link
 //!   (`file_ops.rs`).
+//! - Never through `/proc`, `/sys` or `/dev`, a kernel file system, FUSE or a share
+//!   ([`Trust::special`]): their magic links lead elsewhere than they look, and FUSE's or a
+//!   server's answers to the check needn't be the ones the operation gets.
 //! - A copy or move takes only items of root's or the requester's ([`foreign_sources`]):
 //!   another user's file moved into `/etc` would stay theirs to change.
 //! - Nothing comes from the environment: `pkexec` clears it, and the helper reads only
@@ -51,6 +54,7 @@ use arke_core::failure::FailReason;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::file_ops::{self, Bin, Rules, Words};
+use super::mounts::{self, Mount};
 use crate::error::PlatformError;
 use crate::types::{
     FileOp, Holder, ItemFailure, Landing, OpOutcome, OpProgress, Placed, Seen, SettledOp,
@@ -791,6 +795,11 @@ fn unsafe_lookups(
         if !known.contains_key(folder) && cancel.load(Ordering::Relaxed) {
             return None;
         }
+        // The item itself, where the check of its folder doesn't go.
+        if trust.special(path) {
+            failures.add(path, &io::Error::from_raw_os_error(libc::EPERM));
+            continue;
+        }
         let verdict = known
             .entry(folder.to_path_buf())
             .or_insert_with(|| trusted_folder(folder, trust));
@@ -805,6 +814,30 @@ fn unsafe_lookups(
     Some(())
 }
 
+/// Where the kernel shows itself as files ([`Trust::special`]).
+const KERNEL_PLACES: [&str; 3] = ["/proc", "/sys", "/dev"];
+/// The kernel's own file systems, wherever they are mounted ([`Trust::special`]).
+const KERNEL_FILE_SYSTEMS: [&str; 18] = [
+    "proc",
+    "sysfs",
+    "devtmpfs",
+    "devpts",
+    "securityfs",
+    "cgroup",
+    "cgroup2",
+    "pstore",
+    "efivarfs",
+    "bpf",
+    "mqueue",
+    "debugfs",
+    "tracefs",
+    "fusectl",
+    "configfs",
+    "binfmt_misc",
+    "nsfs",
+    "rpc_pipefs",
+];
+
 /// Who may change what the helper goes through: root, the user who asked, and the groups only
 /// they are in.
 struct Trust {
@@ -813,14 +846,36 @@ struct Trust {
     /// Their own group, where the system gives each user one of their own that nobody else is
     /// in (folders are then often writable by the group: umask 002).
     private_gid: Option<u32>,
+    /// The file systems mounted now, for [`Trust::special`].
+    mounts: Vec<Mount>,
 }
 
 impl Trust {
     fn of(uid: u32) -> Self {
+        Self::new(uid, private_group(uid))
+    }
+
+    fn new(uid: u32, private_gid: Option<u32>) -> Self {
         Self {
             uid,
-            private_gid: private_group(uid),
+            private_gid,
+            mounts: mounts::mounts(),
         }
+    }
+
+    /// Whether `path` is somewhere the helper never goes, whoever owns it: the kernel's own
+    /// places (`/proc`, `/sys`, `/dev`), whose magic links lead elsewhere than they look and
+    /// whose files are no files; or a file system whose answers the check can't rely on: the
+    /// kernel's ([`KERNEL_FILE_SYSTEMS`]), FUSE (a user's program says what is there, and may
+    /// say otherwise the next time), or a share (the server decides who may write).
+    fn special(&self, path: &Path) -> bool {
+        KERNEL_PLACES.iter().any(|place| path.starts_with(place))
+            || mounts::mount_of(&self.mounts, path).is_some_and(|m| {
+                KERNEL_FILE_SYSTEMS.contains(&m.fs_type.as_str())
+                    || m.fs_type == "fuse"
+                    || m.fs_type.starts_with("fuse.")
+                    || m.is_network()
+            })
     }
 
     /// Whether `meta` belongs to root or the requester.
@@ -1086,6 +1141,10 @@ fn trusted_folder(path: &Path, trust: &Trust) -> Result<(), io::Error> {
             continue;
         }
         let next = at.join(&name);
+        // Before it is looked at: a share that stopped answering isn't waited on.
+        if trust.special(&next) {
+            return refused();
+        }
         let meta = std::fs::symlink_metadata(&next)?;
         // In a folder others may write to (sticky), only what belongs to root or the requester
         // stays where it is.
@@ -1635,10 +1694,7 @@ mod tests {
         assert!(trusted_folder(&mine, &trust).is_ok());
         std::os::unix::fs::symlink(&mine, tmp.path().join("link")).unwrap();
         assert!(trusted_folder(&tmp.path().join("link"), &trust).is_ok());
-        let someone = Trust {
-            uid: me + 1,
-            private_gid: None,
-        };
+        let someone = Trust::new(me + 1, None);
         assert!(
             trusted_folder(&mine, &someone).is_err(),
             "someone else's folder"
@@ -1651,15 +1707,9 @@ mod tests {
         if let Some(private) = trust.private_gid {
             assert_eq!(private, gid);
         }
-        let own_group = Trust {
-            uid: me,
-            private_gid: Some(gid),
-        };
+        let own_group = Trust::new(me, Some(gid));
         assert!(trusted_folder(&mine, &own_group).is_ok());
-        let shared_group = Trust {
-            uid: me,
-            private_gid: None,
-        };
+        let shared_group = Trust::new(me, None);
         assert!(trusted_folder(&mine, &shared_group).is_err() || gid == 0);
         fs::set_permissions(&mine, fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -1751,10 +1801,7 @@ mod tests {
         let dir = tmp.path().join("dir");
         fs::create_dir(&dir).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        let trust = Trust {
-            uid: current_uid(),
-            private_gid: None,
-        };
+        let trust = Trust::new(current_uid(), None);
         assert!(trusted_folder(&dir, &trust).is_ok());
         let set = std::process::Command::new("setfacl")
             .args(["-m", "u:65534:rwx"])
@@ -1770,6 +1817,71 @@ mod tests {
         }
     }
 
+    /// The kernel's places, and file systems whose answers can't be relied on (FUSE, shares),
+    /// are refused wherever they are on the way, through links too: `/proc/self/root` looks
+    /// like a folder of root's and leads to `/`.
+    #[test]
+    fn kernel_fuse_and_network_places_are_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let me = current_uid();
+        let trust = Trust::new(me, None);
+        let denied = |r: Result<(), io::Error>| r.unwrap_err().raw_os_error() == Some(libc::EPERM);
+        assert!(denied(trusted_folder(
+            Path::new("/proc/self/root/etc"),
+            &trust
+        )));
+        assert!(denied(trusted_folder(Path::new("/sys/kernel"), &trust)));
+        assert!(denied(trusted_folder(Path::new("/dev/shm"), &trust)));
+
+        let tmp = tempfile::tempdir().unwrap();
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let to_root = tmp.path().join("to_root");
+        std::os::unix::fs::symlink("/proc/self/root", &to_root).unwrap();
+        assert!(
+            denied(trusted_folder(&to_root.join("etc"), &trust)),
+            "a link in"
+        );
+
+        for path in ["/proc", "/sys/power/state", "/dev/sda"] {
+            let delete = SettledOp::plain(FileOp::Delete {
+                paths: vec![PathBuf::from(path)],
+                recycle: false,
+            });
+            let failures = place_failures(&delete, me, &AtomicBool::new(false)).unwrap();
+            assert_eq!(failures.len(), 1, "{path}");
+            assert_eq!(failures[0].reason, FailReason::AccessDenied);
+        }
+
+        let mount = |point: &Path, fs_type: &str| Mount {
+            point: point.to_path_buf(),
+            fs_type: fs_type.into(),
+            source: String::new(),
+            options: Vec::new(),
+        };
+        let fuse = tmp.path().join("fuse");
+        let share = tmp.path().join("share");
+        let disk = tmp.path().join("disk");
+        for dir in [&fuse, &share, &disk] {
+            fs::create_dir(dir).unwrap();
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::create_dir(dir.join("in")).unwrap();
+            fs::set_permissions(dir.join("in"), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut with_mounts = Trust::new(me, None);
+        with_mounts.mounts.extend([
+            mount(&fuse, "fuse.sshfs"),
+            mount(&share, "nfs4"),
+            mount(&disk, "fuseblk"),
+        ]);
+        assert!(denied(trusted_folder(&fuse.join("in"), &with_mounts)));
+        assert!(denied(trusted_folder(&share.join("in"), &with_mounts)));
+        assert!(
+            trusted_folder(&disk.join("in"), &with_mounts).is_ok(),
+            "ntfs-3g"
+        );
+        assert!(with_mounts.special(&fuse), "the mount itself, as an item");
+    }
+
     /// A copy or move of an item someone else owns is refused; the requester's own and root's
     /// go. (Tests can't make another user's file, so the requester is someone else here.)
     #[test]
@@ -1778,14 +1890,8 @@ mod tests {
         let file = tmp.path().join("bobs.txt");
         fs::write(&file, b"x").unwrap();
         let me = current_uid();
-        let mine = Trust {
-            uid: me,
-            private_gid: None,
-        };
-        let someone = Trust {
-            uid: me + 1,
-            private_gid: None,
-        };
+        let mine = Trust::new(me, None);
+        let someone = Trust::new(me + 1, None);
         for op in [
             FileOp::Copy {
                 sources: vec![file.clone()],
