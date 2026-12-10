@@ -155,6 +155,13 @@ pub(crate) fn is_network_path(path: &std::path::Path) -> bool {
     arke_platform::linux::disks::is_network_path(path)
 }
 
+/// Bytes this user may still write on the file system holding the existing folder `dir` (what
+/// `df` shows as available: root's reserve left out), so an extraction stops before the disk
+/// fills. Can block on a network mount: not for the UI thread.
+pub(crate) fn free_space(dir: &std::path::Path) -> Option<u64> {
+    arke_platform::linux::mounts::space(dir).map(|(free, _total)| free)
+}
+
 /// Mounts coming and going, from the kernel's note that the mount table changed.
 pub(crate) fn watch_drives() -> flume::Receiver<crate::platform::DriveEvent> {
     arke_platform::linux::mount_watch::watch_drives()
@@ -283,4 +290,16 @@ pub(crate) fn mount_point_of(path: &std::path::Path) -> Option<std::path::PathBu
         }
     };
     crate::media::mount_root(&points, path)
+}
+
+#[cfg(test)]
+mod tests {
+    /// The room left is the file system's, for a folder on it; none for a folder that isn't there.
+    #[test]
+    fn free_space_is_the_file_systems() {
+        let dir = tempfile::tempdir().unwrap();
+        let free = super::free_space(dir.path()).expect("the temp folder's file system answers");
+        assert!(free > 0);
+        assert_eq!(super::free_space(&dir.path().join("missing")), None);
+    }
 }
