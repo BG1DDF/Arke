@@ -445,11 +445,13 @@ version = "0.12.2"
 dependencies = [
  "arke-core",
  "arke-remote",
+ "crc32fast",
  "encoding_rs",
  "flume",
  "image",
  "libc",
  "log",
+ "md5",
  "parking_lot",
  "quick-xml 0.42.0",
  "resvg 0.46.0",

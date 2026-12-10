@@ -18,6 +18,8 @@ pub enum UserDir {
     Music,
     /// `XDG_VIDEOS_DIR`
     Videos,
+    /// `XDG_TEMPLATES_DIR`
+    Templates,
 }
 
 impl UserDir {
@@ -29,6 +31,7 @@ impl UserDir {
             Self::Pictures => "XDG_PICTURES_DIR",
             Self::Music => "XDG_MUSIC_DIR",
             Self::Videos => "XDG_VIDEOS_DIR",
+            Self::Templates => "XDG_TEMPLATES_DIR",
         }
     }
 
@@ -41,6 +44,7 @@ impl UserDir {
             Self::Pictures => "Pictures",
             Self::Music => "Music",
             Self::Videos => "Videos",
+            Self::Templates => "Templates",
         }
     }
 }

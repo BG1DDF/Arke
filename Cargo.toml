@@ -37,6 +37,9 @@ x11rb = { version = "0.13.1", default-features = false, features = ["randr", "sh
 # ring provider), any method (PROPFIND). The certificates are the system's, through
 # rustls-platform-verifier (the distro's CA store). No gzip: downloads must arrive byte for byte.
 ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier"] }
+# Linux: the names of the shared thumbnail cache's files, the MD5 of a file's URI
+# (`linux/thumbnailer.rs`); already in the lock file
+md5 = "0.8"
 arke-core = { path = "crates/core" }
 arke-formats = { path = "crates/formats" }
 arke-indexd = { path = "crates/indexd" }

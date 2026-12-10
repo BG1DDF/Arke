@@ -19,6 +19,11 @@ pub fn data_home() -> Option<PathBuf> {
     home_dir("XDG_DATA_HOME", ".local/share")
 }
 
+/// `$XDG_CONFIG_HOME` (`~/.config`) alone: the user's own settings, `None` without a home.
+pub fn config_home() -> Option<PathBuf> {
+    home_dir("XDG_CONFIG_HOME", ".config")
+}
+
 /// `$XDG_CONFIG_HOME` (`~/.config`), then each of `$XDG_CONFIG_DIRS` (`/etc/xdg`).
 pub fn config_dirs() -> Vec<PathBuf> {
     dirs("XDG_CONFIG_HOME", ".config", "XDG_CONFIG_DIRS", "/etc/xdg")
