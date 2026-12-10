@@ -25,6 +25,8 @@
 //!   so the engine's lookups by path, after the check, go where the check went. Inside the
 //!   items, the engine reads and deletes through open folders and follows no link
 //!   (`file_ops.rs`).
+//! - A copy or move takes only items of root's or the requester's ([`foreign_sources`]):
+//!   another user's file moved into `/etc` would stay theirs to change.
 //! - Nothing comes from the environment: `pkexec` clears it, and the helper reads only
 //!   `PKEXEC_UID` (who asked), refusing to run without it or as anyone but root.
 //! - Items it makes belong to root. New folders and files get the usual permissions (umask
@@ -33,7 +35,7 @@
 //!   into `/etc` must not become a root file anyone may change. A move on one file system keeps
 //!   its owner and permissions, as with `sudo mv`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -706,9 +708,41 @@ fn lookups(op: &SettledOp) -> Vec<(&Path, bool)> {
 
 /// The items of `op` that the helper won't touch because something on their way, a folder or a
 /// link, can be changed by someone other than root and `requester` (who could swap it for a link
-/// to anywhere while the operation runs), or isn't there. Empty when all of them are safe.
+/// to anywhere while the operation runs), or isn't there; or, copied or moved, because they
+/// belong to someone else ([`foreign_sources`]). Empty when all of them are safe.
 pub fn place_failures(op: &SettledOp, requester: u32) -> Vec<ItemFailure> {
     let trust = Trust::of(requester);
+    let mut failures = unsafe_lookups(op, &trust);
+    for path in foreign_sources(op, &trust) {
+        if !failures.iter().any(|f: &ItemFailure| f.path == path) {
+            let denied = io::Error::from_raw_os_error(libc::EPERM);
+            failures.push(file_ops::failure(path.to_path_buf(), &denied));
+        }
+    }
+    failures
+}
+
+/// The items of a copy or move that belong to someone other than root and the requester. Moved
+/// as root, another user's file would land where root trusts it and stay theirs (a 0666 file of
+/// bob's moved from `/tmp` into `/etc`, still bob's to change); copied, it would be read with
+/// root's rights. The requester's own items go as they are: a move keeps them theirs, as
+/// `sudo mv` does.
+fn foreign_sources<'a>(op: &'a SettledOp, trust: &Trust) -> Vec<&'a Path> {
+    let (FileOp::Copy { sources, .. } | FileOp::Move { sources, .. }) = &op.op else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    sources
+        .iter()
+        .chain(op.items.iter().map(|item| &item.source))
+        .map(PathBuf::as_path)
+        .filter(|path| seen.insert(*path))
+        .filter(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| !trust.owns(&meta)))
+        .collect()
+}
+
+/// The paths of `op` found through a folder that isn't safe ([`trusted_folder`]).
+fn unsafe_lookups(op: &SettledOp, trust: &Trust) -> Vec<ItemFailure> {
     let mut known: HashMap<PathBuf, Result<(), io::Error>> = HashMap::new();
     let mut failures = Vec::new();
     for (path, whole) in lookups(op) {
@@ -719,7 +753,7 @@ pub fn place_failures(op: &SettledOp, requester: u32) -> Vec<ItemFailure> {
         };
         let verdict = known
             .entry(folder.to_path_buf())
-            .or_insert_with(|| trusted_folder(folder, &trust));
+            .or_insert_with(|| trusted_folder(folder, trust));
         if let Err(error) = verdict {
             let error = error.raw_os_error().map_or_else(
                 || io::Error::new(error.kind(), error.to_string()),
@@ -1690,6 +1724,53 @@ mod tests {
                 Some(libc::EPERM),
                 "bob may rename in it"
             );
+        }
+    }
+
+    /// A copy or move of an item someone else owns is refused; the requester's own and root's
+    /// go. (Tests can't make another user's file, so the requester is someone else here.)
+    #[test]
+    fn items_of_other_users_are_not_copied_or_moved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("bobs.txt");
+        fs::write(&file, b"x").unwrap();
+        let me = current_uid();
+        let mine = Trust {
+            uid: me,
+            private_gid: None,
+        };
+        let someone = Trust {
+            uid: me + 1,
+            private_gid: None,
+        };
+        for op in [
+            FileOp::Copy {
+                sources: vec![file.clone()],
+                dest: PathBuf::from("/etc"),
+            },
+            FileOp::Move {
+                sources: vec![file.clone()],
+                dest: PathBuf::from("/etc"),
+            },
+        ] {
+            let op = settled(op);
+            assert!(foreign_sources(&op, &mine).is_empty());
+            assert_eq!(foreign_sources(&op, &someone), [file.as_path()]);
+        }
+        let delete = settled(FileOp::Delete {
+            paths: vec![file],
+            recycle: false,
+        });
+        assert!(
+            foreign_sources(&delete, &someone).is_empty(),
+            "only copies and moves"
+        );
+        let roots = settled(FileOp::Copy {
+            sources: vec![PathBuf::from("/etc/hostname")],
+            dest: PathBuf::from("/tmp"),
+        });
+        if fs::symlink_metadata("/etc/hostname").is_ok_and(|m| m.uid() == 0) {
+            assert!(foreign_sources(&roots, &someone).is_empty(), "root's");
         }
     }
 
