@@ -196,6 +196,7 @@ pub(crate) fn system_accent() -> Option<u32> {
 // raised, restored or labelled, and no other program sends them requests
 
 /// Arke's windows front to back: not known here.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs` (X11).
 pub(crate) fn windows_front_to_back() -> Vec<isize> {
     Vec::new()
 }
@@ -204,6 +205,7 @@ pub(crate) fn windows_front_to_back() -> Vec<isize> {
 pub(crate) fn bring_to_front(_window: WindowRef, _also: Option<u32>) {}
 
 /// Moves `window` to `bounds` on a monitor: left where it is here.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs` (X11).
 pub(crate) fn move_window(
     _window: WindowRef,
     _monitor: u64,
@@ -213,6 +215,7 @@ pub(crate) fn move_window(
 }
 
 /// Restores `window` from maximized or minimized: left as it is here.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs` (X11).
 pub(crate) fn restore_window(_window: WindowRef) {}
 
 /// Answers requests other programs send to Arke's windows: none arrive here.

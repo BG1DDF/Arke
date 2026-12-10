@@ -40,6 +40,7 @@ pub mod tray;
 pub mod udisks;
 pub mod uri;
 pub mod user_dirs;
+pub mod x11_windows;
 pub mod xdg;
 
 /// Arke's application id (reverse DNS, as freedesktop.org names apps): its windows' app id on

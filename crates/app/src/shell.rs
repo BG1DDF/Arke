@@ -62,10 +62,16 @@ pub(crate) fn short_time_text(then: WallClock, now: WallClock) -> String {
     }
 }
 
+/// The system's handle of `window`: its HWND on Windows, its X11 window id under X11. None under
+/// Wayland, which has no handle a client could place, restore or order a window by.
 pub(crate) fn window_ref(window: &gpui::Window) -> Option<WindowRef> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(h) => Some(WindowRef::from_raw(h.hwnd.get())),
+        RawWindowHandle::Xcb(h) => isize::try_from(h.window.get())
+            .ok()
+            .map(WindowRef::from_raw),
+        RawWindowHandle::Xlib(h) => isize::try_from(h.window).ok().map(WindowRef::from_raw),
         _ => None,
     }
 }

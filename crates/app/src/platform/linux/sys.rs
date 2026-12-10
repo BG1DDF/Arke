@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) use super::super::unported::sys::*;
+use crate::shell::WindowRef;
 pub(crate) use arke_platform::linux::gvfs_devices::Gvfs as SystemPortable;
 pub(crate) use arke_platform::linux::locale::{system_display_locale, ui_locale, user_locale_name};
 
@@ -33,6 +34,57 @@ pub(crate) fn clock() -> arke_core::index_query::Clock {
     arke_core::index_query::Clock {
         now,
         utc_offset: i64::from(utc_offset),
+    }
+}
+
+// ─── Arke's windows under X11 (`arke_platform::linux::x11_windows`). Under Wayland the protocol
+// gives a client no way to place a window, restore it for itself or see the others', and
+// `shell::window_ref` finds no handle there, so nothing asks for these: the stand-ins of
+// `unported/sys.rs` (`bring_to_front` too: GPUI raises its windows itself) stay.
+
+/// Arke's windows front to back, as the window manager stacks them (`WindowRef`s of X11 windows).
+pub(crate) fn windows_front_to_back() -> Vec<isize> {
+    arke_platform::linux::x11_windows::front_to_back()
+        .into_iter()
+        .filter_map(|window| isize::try_from(window).ok())
+        .collect()
+}
+
+/// Moves `window` so its content is at `bounds`, logical pixels of the display `screen` (GPUI's
+/// X11 display is the whole X screen, which `screen_size` gives in X pixels).
+pub(crate) fn move_window(
+    window: WindowRef,
+    _monitor: u64,
+    screen: gpui::Bounds<gpui::Pixels>,
+    bounds: gpui::Bounds<gpui::Pixels>,
+) {
+    let Some((device_width, _)) = arke_platform::linux::x11_windows::screen_size() else {
+        return;
+    };
+    let Ok(device_width) = i32::try_from(device_width) else {
+        return;
+    };
+    let Some(scale) =
+        crate::window_place::monitor_scale(device_width, f32::from(screen.size.width))
+    else {
+        return;
+    };
+    let [x, y, width, height] = crate::window_place::device_rect(bounds, scale, (0, 0));
+    if let Ok(id) = u32::try_from(window.raw()) {
+        arke_platform::linux::x11_windows::move_resize(
+            id,
+            x,
+            y,
+            u32::try_from(width).unwrap_or(1),
+            u32::try_from(height).unwrap_or(1),
+        );
+    }
+}
+
+/// Restores `window` from maximized (GPUI only exposes maximize).
+pub(crate) fn restore_window(window: WindowRef) {
+    if let Ok(id) = u32::try_from(window.raw()) {
+        arke_platform::linux::x11_windows::unmaximize(id);
     }
 }
 
