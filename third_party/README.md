@@ -114,6 +114,13 @@ and `wayland` features, unchanged except for:
 - X11 windows get `WM_CLASS` from `WindowParams::app_id` when they are made
   (`src/linux/x11/window.rs` `X11WindowState::new`), not only from `set_app_id` once they exist,
   so the dock and the application menu match even the first window to Arke's desktop entry.
+- X11 windows open where they are asked to (`src/linux/x11/window.rs` `X11WindowState::new`).
+  Upstream sets no position hint, and Mutter places a window without one by its own rules, so a
+  window reopened at the place saved from the last session landed elsewhere. `WM_NORMAL_HINTS`
+  now says the position is the program's (PPosition). Upstream also makes every window 2 px to
+  the right of where it was asked for, a workaround for content drawn outside a window opened at
+  the screen's corner; it now applies to that case only, or a window reopened where it was would
+  creep right each time.
 - X11 activation (`src/linux/x11/client.rs` `set_activation_token`, `take_activation_token`;
   `src/linux/x11/window.rs` `activate`, `_NET_WM_USER_TIME`). The startup id a later launch
   passes on (`DESKTOP_STARTUP_ID`) is kept, and the next window activated takes the focus with
