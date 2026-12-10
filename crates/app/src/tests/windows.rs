@@ -1064,6 +1064,7 @@ fn a_pinned_tab_is_saved_when_last_tabs_is_off(cx: &mut TestAppContext) {
 /// which started Arke with it again every 130 ms, a window each time. A file of another type still
 /// opens with its program.
 #[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
 fn a_file_that_opens_with_arke_is_shown_not_handed_back(cx: &mut TestAppContext) {
     let fs = fake_fs();
     fs.insert_dir(r"C:\dl", vec![file("w.7z", 1), file("n.txt", 1)]);

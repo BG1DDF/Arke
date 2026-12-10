@@ -1949,7 +1949,10 @@ mod folder_picture_tests {
         let key = |entry: &Entry| MediaKey::folder_pictures(dir, entry, 192);
         let plain = key(&folder(EntryKind::Dir, 0x10, 1)).expect("a plain folder");
         assert_eq!(plain.kind, MediaKind::FolderPictures);
-        assert_eq!(plain.path, PathBuf::from(r"C:\album\Trip"));
+        assert_eq!(
+            plain.path,
+            [r"C:\album", "Trip"].iter().collect::<PathBuf>()
+        );
         assert_eq!(plain.px, 192);
         // A custom icon of its own (read-only or system: Windows reads its desktop.ini).
         assert!(key(&folder(EntryKind::Dir, 0x11, 1)).is_none());

@@ -955,8 +955,9 @@ pub(crate) mod tests {
     static SERIAL: Mutex<()> = Mutex::new(());
 
     fn clip(name: &str) -> VideoSession {
+        // Joined, so the fake player reads `name` as the file's name on every system.
         open(
-            &PathBuf::from(format!(r"C:\clips\{name}")),
+            &Path::new(r"C:\clips").join(name),
             0x1_0000_0042,
             (640, 360),
         )

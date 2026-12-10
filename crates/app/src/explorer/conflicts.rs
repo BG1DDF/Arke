@@ -659,6 +659,7 @@ mod tests {
     /// is asked about at any depth with its path; a file against a folder can't be replaced;
     /// free items aren't asked about.
     #[test]
+    #[cfg_attr(not(windows), ignore = "written with Windows paths")]
     fn folders_merge_and_conflicts_inside_them_are_asked() {
         let fs = tree();
         let op = copy(
@@ -690,6 +691,7 @@ mod tests {
     /// whole operation, Replace on the file the user saw, Skip left out. Inside a merging folder
     /// the items are placed one by one into the folder they merge with.
     #[test]
+    #[cfg_attr(not(windows), ignore = "written with Windows paths")]
     fn each_choice_reaches_the_engine_as_its_landing() {
         let fs = tree();
         let op = copy(
@@ -757,6 +759,7 @@ mod tests {
     /// Replace for a file against a folder isn't allowed: it is kept as both instead. A missing
     /// answer is Keep both too, so nothing is ever replaced without a choice.
     #[test]
+    #[cfg_attr(not(windows), ignore = "written with Windows paths")]
     fn replace_is_never_made_where_it_isnt_offered() {
         let fs = tree();
         let op = copy(&[r"C:\src\Report"], r"C:\dst");
@@ -782,6 +785,7 @@ mod tests {
     /// A move that merges removes the folders it emptied afterwards, deepest first; Skip on
     /// everything leaves nothing to run.
     #[test]
+    #[cfg_attr(not(windows), ignore = "written with Windows paths")]
     fn a_merging_move_lists_the_folders_it_empties() {
         let fs = tree();
         let op = moving(&[r"C:\src\Docs"], r"C:\dst");
@@ -803,6 +807,7 @@ mod tests {
     /// A copy into the item's own folder keeps both without asking; a move into it has nothing to
     /// do. Two items of the same name in one operation: the second is asked about.
     #[test]
+    #[cfg_attr(not(windows), ignore = "Windows folder names ignore case")]
     fn own_folder_and_same_names_within_the_operation() {
         let fs = tree();
         let own = copy(&[r"C:\DST\A.TXT"], r"C:\dst");
@@ -842,7 +847,10 @@ mod tests {
             r"C:\to",
             names.iter().map(|n| file(n, 1, 10)).collect::<Vec<_>>(),
         );
-        let sources: Vec<String> = names.iter().map(|n| format!(r"C:\big\{n}")).collect();
+        let sources: Vec<String> = names
+            .iter()
+            .map(|n| Path::new(r"C:\big").join(n).to_string_lossy().into_owned())
+            .collect();
         let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
         let scan = scanned(&fs, &copy(&sources, r"C:\to"));
         assert_eq!(scan.conflicts.len(), 3000);
@@ -878,6 +886,7 @@ mod tests {
     /// A folder meeting a link to a folder merges into it like into a folder (#713): only the file
     /// of the same name inside is asked about, and it may be replaced.
     #[test]
+    #[cfg_attr(not(windows), ignore = "written with Windows paths")]
     fn a_folder_merges_into_a_link_to_a_folder() {
         let fs = linked_tree();
         let op = moving(&[r"C:\src\Skill"], r"C:\dst");
@@ -904,6 +913,7 @@ mod tests {
     /// merged into: the items would land on themselves. A link being copied is the link itself,
     /// never merged either. Each is asked about as a whole, without Replace.
     #[test]
+    #[cfg_attr(not(windows), ignore = "written with Windows paths")]
     fn links_that_cant_be_merged_are_asked_about_as_a_whole() {
         let fs = linked_tree();
         fs.insert_link(r"C:\dst\Skill", r"C:\SRC\Skill\");

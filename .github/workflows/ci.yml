@@ -166,9 +166,11 @@ jobs:
       # Tests written around Windows (drive letters, UNC paths, the registry) are ignored here
       # with the reason; the rest of these suites must pass on Linux too.
       - name: test
+        env:
+          ARKE_UNPORTED: "1"
         run: >
           cargo nextest run --locked --profile ci -p arke-core -p arke-formats
-          -p arke-platform
+          -p arke-platform -p arke-app
 
   # The `#[ignore]` tests don't run in `test`. These do: the fast Recycle Bin writes the
   # undocumented `$I` records itself, so a Windows update that changes them must turn this red.

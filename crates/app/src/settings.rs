@@ -3115,6 +3115,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "UNC paths")]
     fn a_removed_share_is_not_remembered_again() {
         let mut s = Settings::default();
         s.remember_share(Path::new(r"\\nas\docs\a"));
@@ -3134,6 +3135,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "UNC paths")]
     fn saved_copies_of_a_share_are_merged_on_load() {
         let json = r#"{"net_places": ["\\\\nas\\docs", "\\\\NAS\\Docs\\", "\\\\nas\\gone", "\\\\nas\\media"],
             "net_places_removed": ["\\\\NAS\\GONE"]}"#;
@@ -3145,6 +3147,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "UNC paths")]
     fn remembers_the_shares_of_network_folders() {
         let mut s = Settings::default();
         s.remember_share(Path::new(r"C:\Users"));
@@ -3696,6 +3699,7 @@ mod tests {
     /// without a version, and save the same apart from the `version` now written, in a file 0.10
     /// still reads.
     #[test]
+    #[cfg_attr(not(windows), ignore = "UNC paths")]
     fn files_of_0_10_and_0_11_load_and_save_as_before() {
         let p = PathBuf::from;
         let place = WindowPlace {

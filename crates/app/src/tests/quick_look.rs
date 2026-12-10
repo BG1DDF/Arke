@@ -21,7 +21,8 @@ fn long_text_folder() -> Arc<FakeFs> {
         .map(|i| format!("line {i}"))
         .collect::<Vec<_>>()
         .join("\n");
-    fs.set_content(Path::new(r"C:\q\a.txt"), text.into_bytes());
+    // Joined as the list joins it: on Linux `C:\q` is a folder name of its own.
+    fs.set_content(Path::new(r"C:\q").join("a.txt"), text.into_bytes());
     fs
 }
 
@@ -242,7 +243,8 @@ fn wheel_turns_pdf_pages_after_scrolling_them(cx: &mut TestAppContext) {
 fn clicking_an_item_of_a_folder_in_quick_look_enters_it(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\q", vec![dir("sub"), file("a.txt", 5)]);
-    fs.insert_dir(r"C:\q\sub", vec![file("one.txt", 1), file("two.txt", 1)]);
+    let sub = Path::new(r"C:\q").join("sub");
+    fs.insert_dir(&sub, vec![file("one.txt", 1), file("two.txt", 1)]);
     let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\q");
     wait_until(cx, &view, "load", loaded(r"C:\q"));
     cx.simulate_resize(gpui::size(px(1200.), px(800.)));
@@ -257,7 +259,12 @@ fn clicking_an_item_of_a_folder_in_quick_look_enters_it(cx: &mut TestAppContext)
         .debug_bounds("preview-row-1")
         .expect("the second item is drawn in Quick Look");
     cx.simulate_click(row.center(), Modifiers::none());
-    wait_until(cx, &view, "entered", loaded(r"C:\q\sub"));
+    wait_until(
+        cx,
+        &view,
+        "entered",
+        loaded(sub.to_str().expect("a UTF-8 path")),
+    );
     assert!(
         !view.update(cx, |v, _| v.quick_look.open),
         "Quick Look closed"

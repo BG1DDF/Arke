@@ -2122,6 +2122,7 @@ pub(crate) mod tests {
     /// At start, old staging folders and old downloads go; recent ones, a download open in a
     /// program and folders Arke doesn't make stay (#529).
     #[test]
+    #[cfg_attr(not(windows), ignore = "Windows creation times and sharing modes")]
     fn old_copies_are_pruned_and_recent_or_open_ones_kept() {
         let dir = tempfile::Builder::new()
             .prefix("arke-prune-test-")

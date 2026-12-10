@@ -300,6 +300,7 @@ fn an_outdated_search_service_offers_an_update(cx: &mut TestAppContext) {
 /// Enter takes the first, and the box is empty and ready for the next. A full path works as
 /// well; what is inside a folder left out isn't offered.
 #[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
 fn a_folder_to_exclude_is_found_by_name(cx: &mut TestAppContext) {
     use crate::settings::SettingsStore;
     let fs = FakeFs::new();

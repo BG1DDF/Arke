@@ -1259,6 +1259,7 @@ mod tests {
     /// A share opened both through its mapped drive and as `\\server\share` (both added
     /// automatically) is walked once; so is a folder inside another location.
     #[test]
+    #[cfg_attr(not(windows), ignore = "UNC paths")]
     fn each_share_is_indexed_once() {
         let p = PathBuf::from;
         let unc = |root: &Path| {
@@ -1286,6 +1287,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "Windows folder names ignore case")]
     fn local_folders_can_be_excluded_only_where_they_were_excluded() {
         let p = PathBuf::from;
         let mut st = crate::settings::Settings {
@@ -1314,6 +1316,7 @@ mod tests {
     /// A `subst` drive is a folder of another drive, and a volume can have more than one letter:
     /// each volume is indexed once (a `subst` drive used to be walked a second time).
     #[test]
+    #[cfg_attr(not(windows), ignore = "Windows drive letters")]
     fn each_volume_is_indexed_once() {
         let p = PathBuf::from;
         let table = |root: &Path| {
@@ -1350,6 +1353,7 @@ mod tests {
 
     /// The real DOS device table: a fixed drive maps to a volume device, never to a folder.
     #[test]
+    #[cfg_attr(not(windows), ignore = "the DOS device table is Windows only")]
     fn the_system_drive_is_a_volume() {
         let device = crate::platform::sys::dos_device('C').expect("C: exists");
         assert!(

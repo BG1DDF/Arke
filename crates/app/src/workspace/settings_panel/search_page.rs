@@ -698,6 +698,7 @@ mod tests {
     /// A folder inside an excluded one is left out, an excluded one stays with its way back, and
     /// the order (busiest first) is kept.
     #[test]
+    #[cfg_attr(not(windows), ignore = "written with Windows paths")]
     fn hot_entries_follow_the_exclusions() {
         let hot = vec![
             (p(r"C:\a\cache"), 900),

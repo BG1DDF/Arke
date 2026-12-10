@@ -2542,6 +2542,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "Windows drive letters")]
     fn a_volume_is_a_drive_a_share_or_a_server() {
         assert_eq!(volume(Path::new(r"C:\a\x.txt")).as_deref(), Some("c:"));
         assert_eq!(
@@ -2561,6 +2562,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "Windows drive letters")]
     fn items_on_several_volumes_have_none_in_common() {
         let one = [PathBuf::from(r"C:\a\x"), PathBuf::from(r"c:\b\y")];
         assert_eq!(common_volume(&one).as_deref(), Some("c:"));
@@ -2570,6 +2572,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "UNC paths")]
     fn the_kind_of_a_folder_comes_from_its_path() {
         assert_eq!(dest_kind(Path::new(r"C:\a")), DestKind::Local);
         assert_eq!(dest_kind(Path::new(r"\\nas\share\a")), DestKind::Unc);
@@ -2581,6 +2584,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "written with Windows paths")]
     fn programs_scripts_and_shortcuts_open_dropped_files() {
         for name in [
             "app.exe",
@@ -2624,17 +2628,19 @@ mod tests {
 
     #[test]
     fn a_useless_drop_is_into_the_same_folder_or_into_itself() {
-        let src = [PathBuf::from(r"C:\d\a.txt")];
-        assert!(!useful_drop(&src, Path::new(r"C:\d")));
-        assert!(useful_drop(&src, Path::new(r"C:\d\target")));
-        let folder = [PathBuf::from(r"C:\d\target")];
-        assert!(!useful_drop(&folder, Path::new(r"C:\d\target\sub")));
-        assert!(!useful_drop(&[], Path::new(r"C:\e")));
+        let d = Path::new("d");
+        let target = d.join("target");
+        let src = [d.join("a.txt")];
+        assert!(!useful_drop(&src, d));
+        assert!(useful_drop(&src, &target));
+        let folder = [target.clone()];
+        assert!(!useful_drop(&folder, &target.join("sub")));
+        assert!(!useful_drop(&[], Path::new("e")));
         // Where they are already, a copy or shortcuts still do something (#667).
-        assert!(already_in(&src, Path::new(r"C:\d")));
-        assert!(!already_in(&src, Path::new(r"C:\d\target")));
-        assert!(!already_in(&folder, Path::new(r"C:\d\target\sub")));
-        assert!(!already_in(&[], Path::new(r"C:\e")));
+        assert!(already_in(&src, d));
+        assert!(!already_in(&src, &target));
+        assert!(!already_in(&folder, &target.join("sub")));
+        assert!(!already_in(&[], Path::new("e")));
     }
 
     #[test]
