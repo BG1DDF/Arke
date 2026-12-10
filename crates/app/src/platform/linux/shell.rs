@@ -8,7 +8,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arke_platform::linux::apps::{self, DesktopEntry};
-use arke_platform::linux::mime::MimeDb;
+use arke_platform::linux::file_manager;
+use arke_platform::linux::mime::{self, MimeDb};
 use arke_platform::linux::mounts::{self, Mount};
 use arke_platform::linux::terminal::Terminal;
 use arke_platform::linux::time::{LocalTime, local_time};
@@ -427,8 +428,35 @@ impl Shell for SystemShell {
         Unported.set_clipboard_text(text)
     }
 
+    /// In the desktop's file manager, over its bus interface; without one, the folder opened
+    /// with the app that opens folders (not Arke itself).
     fn reveal_in_explorer(&self, path: &Path, select: bool) -> Result<(), ShellError> {
-        Unported.reveal_in_explorer(path, select)
+        let asked = if select {
+            file_manager::show_items(&[path.to_path_buf()])
+        } else {
+            file_manager::show_folders(&[path.to_path_buf()])
+        };
+        let Err(err) = asked else {
+            return Ok(());
+        };
+        log::info!("no file manager on the bus: {err}");
+        let folder = if select {
+            path.parent().unwrap_or(path)
+        } else {
+            path
+        };
+        let own = std::env::current_exe().ok();
+        let entry = apps::all_for(MimeDb::system(), mime::DIRECTORY)
+            .into_iter()
+            .find(|e| {
+                let program = apps::command_lines(e, &[folder.to_path_buf()])
+                    .first()
+                    .and_then(|l| l.first())
+                    .and_then(|p| apps::find_program(&p.to_string_lossy()));
+                own.is_none() || program.and_then(|p| std::fs::canonicalize(p).ok()) != own
+            })
+            .ok_or_else(no_app)?;
+        open_with(&entry, &[folder.to_path_buf()])
     }
 
     fn decode_ansi(&self, bytes: &[u8]) -> String {

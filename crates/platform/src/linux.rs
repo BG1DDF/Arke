@@ -4,6 +4,7 @@
 pub mod apps;
 pub mod desktop;
 pub mod env;
+pub mod file_manager;
 pub mod locale;
 pub mod mime;
 pub mod mounts;

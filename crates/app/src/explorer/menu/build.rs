@@ -579,7 +579,7 @@ impl Explorer {
                 MenuEntry::Separator,
                 item(lab("copy_path", t!("menu.copy_path")), None, C::CopyPath),
                 item(
-                    lab("open_explorer", t!("menu.open_in_explorer")),
+                    lab("open_explorer", super::open_in_file_manager_label()),
                     None,
                     C::RevealInExplorer,
                 ),
@@ -829,7 +829,7 @@ impl Explorer {
         });
         entries.extend([
             item(
-                lab("reveal", t!("menu.reveal_in_explorer")),
+                lab("reveal", super::reveal_in_file_manager_label()),
                 None,
                 C::RevealInExplorer,
             ),

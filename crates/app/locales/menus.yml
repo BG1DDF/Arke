@@ -492,6 +492,28 @@ menu.reveal_in_explorer:
   ru: "Показать в Проводнике Windows"
   fr: "Afficher dans l'Explorateur de fichiers Windows"
   ko: "Windows 파일 탐색기에서 표시"
+menu.open_in_file_manager:
+  en: Open in File Manager
+  zh-TW: 在檔案管理員中開啟
+  zh-CN: 在文件管理器中打开
+  de: Im Dateimanager öffnen
+  es: Abrir en el gestor de archivos
+  pt-BR: Abrir no gerenciador de arquivos
+  ja: ファイルマネージャーで開く
+  ru: "Открыть в файловом менеджере"
+  fr: "Ouvrir dans le gestionnaire de fichiers"
+  ko: "파일 관리자에서 열기"
+menu.reveal_in_file_manager:
+  en: Show in File Manager
+  zh-TW: 在檔案管理員中顯示
+  zh-CN: 在文件管理器中显示
+  de: Im Dateimanager anzeigen
+  es: Mostrar en el gestor de archivos
+  pt-BR: Mostrar no gerenciador de arquivos
+  ja: ファイルマネージャーで表示
+  ru: "Показать в файловом менеджере"
+  fr: "Afficher dans le gestionnaire de fichiers"
+  ko: "파일 관리자에서 표시"
 menu.open:
   en: Open
   zh-TW: 開啟
