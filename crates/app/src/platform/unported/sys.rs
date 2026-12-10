@@ -12,7 +12,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arke_core::journal::{Cursor, Journal, JournalCallback};
 use arke_core::net::{NetProbe, Reach};
+#[cfg(not(target_os = "linux"))]
 use arke_remote::RemoteResult;
+#[cfg(not(target_os = "linux"))]
 use arke_remote::mtp::{Device, NoDevices, Object, Portable};
 
 use super::VirtualDrop;
@@ -76,9 +78,11 @@ pub(crate) fn search_service_profiles() -> Option<arke_core::dirsize::Profiles> 
 pub(crate) use arke_remote::creds::NoSecrets as SystemSecrets;
 
 /// Phones and other portable devices: none are found here.
+#[cfg(not(target_os = "linux"))] // Ported: `arke_platform::linux::gvfs_devices`.
 #[derive(Default)]
 pub(crate) struct SystemPortable;
 
+#[cfg(not(target_os = "linux"))]
 impl SystemPortable {
     /// The devices' backend (none are found).
     pub(crate) fn new() -> Self {
@@ -86,6 +90,7 @@ impl SystemPortable {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 impl Portable for SystemPortable {
     fn devices(&self) -> RemoteResult<Vec<Device>> {
         NoDevices.devices()

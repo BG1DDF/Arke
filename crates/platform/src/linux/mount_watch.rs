@@ -18,6 +18,8 @@ const SETTLE: Duration = Duration::from_millis(300);
 /// the table can't be watched (`/proc` missing) or the receiver is dropped.
 pub fn watch_drives() -> flume::Receiver<DriveEvent> {
     let (tx, rx) = flume::unbounded();
+    // Phones are mounted by gvfs inside its own folder, which the mount table doesn't show.
+    super::gvfs_devices::watch(tx.clone());
     crate::spawn_thread("mount-watch", move || run(&tx));
     rx
 }
