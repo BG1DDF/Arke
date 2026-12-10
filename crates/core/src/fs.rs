@@ -241,6 +241,8 @@ impl Fs for RealFs {
         // On Windows std::fs::read_dir uses FindFirstFileExW and DirEntry::metadata() reuses
         // the find data, so there is no extra syscall.
         let rd = std::fs::read_dir(path)?;
+        #[cfg(unix)]
+        let rd = inode_ordered(rd);
         Ok(Box::new(rd.filter_map(|item| match item {
             Ok(de) => Entry::from_dir_entry(&de).map(Ok),
             Err(err) => Some(Err(err)),
@@ -350,6 +352,30 @@ impl Fs for RealFs {
         )?;
         Ok(Box::new(guard))
     }
+}
+
+/// Folders with more entries than this are stat'ed in inode order ([`inode_ordered`]).
+#[cfg(unix)]
+const INODE_ORDER_FROM: usize = 2000;
+
+/// The entries of a big folder (over [`INODE_ORDER_FROM`]) put in inode order before they are
+/// stat'ed, as GNU's `fts` does: the inodes are then read from the disk in the order they lie on
+/// it, which on a spinning disk makes listing a big cold folder nearly twice as quick. A small
+/// folder streams as listed. Listing order means nothing anyway (ext4 lists by hash): everything
+/// shown is sorted afterwards.
+#[cfg(unix)]
+fn inode_ordered(
+    mut rd: std::fs::ReadDir,
+) -> impl Iterator<Item = io::Result<std::fs::DirEntry>> + Send {
+    use std::os::unix::fs::DirEntryExt;
+    let mut first: Vec<io::Result<std::fs::DirEntry>> =
+        rd.by_ref().take(INODE_ORDER_FROM + 1).collect();
+    if first.len() > INODE_ORDER_FROM {
+        first.extend(rd.by_ref());
+        // Errors carry no inode: they go first, in the order met.
+        first.sort_by_key(|item| item.as_ref().map_or(0, DirEntryExt::ino));
+    }
+    first.into_iter().chain(rd)
 }
 
 /// Watches through the volume registry ([`crate::watches`]), so the watcher can be closed when
@@ -548,6 +574,43 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         drop(watch);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod inode_order_tests {
+    use super::*;
+    use std::os::unix::fs::DirEntryExt;
+
+    /// A big folder comes in inode order, every entry once; a small one as listed, all of it.
+    #[test]
+    fn a_big_folder_is_listed_in_inode_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let big = tmp.path().join("big");
+        std::fs::create_dir(&big).unwrap();
+        for i in 0..=INODE_ORDER_FROM {
+            std::fs::write(big.join(format!("f{i}")), b"").unwrap();
+        }
+        let inodes: Vec<u64> = inode_ordered(std::fs::read_dir(&big).unwrap())
+            .map(|item| item.unwrap().ino())
+            .collect();
+        assert_eq!(inodes.len(), INODE_ORDER_FROM + 1);
+        assert!(inodes.is_sorted(), "in inode order");
+        assert_eq!(RealFs.read_dir(&big).unwrap().count(), INODE_ORDER_FROM + 1);
+
+        let small = tmp.path().join("small");
+        std::fs::create_dir(&small).unwrap();
+        for i in 0..10 {
+            std::fs::write(small.join(format!("f{i}")), b"").unwrap();
+        }
+        let listed: Vec<u64> = std::fs::read_dir(&small)
+            .unwrap()
+            .map(|item| item.unwrap().ino())
+            .collect();
+        let streamed: Vec<u64> = inode_ordered(std::fs::read_dir(&small).unwrap())
+            .map(|item| item.unwrap().ino())
+            .collect();
+        assert_eq!(streamed, listed);
     }
 }
 
