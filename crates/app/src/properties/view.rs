@@ -366,13 +366,21 @@ impl Properties {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(button(
-                        "props-native",
-                        t!("props.windows_properties"),
-                        cx.listener(|this, _: &ClickEvent, window, _| {
-                            this.windows_properties(window);
-                        }),
-                    ))
+                    // Windows' own Properties dialog; other systems have no dialog of their own
+                    // to hand over to (the desktop's file manager may be Arke), so the space stays
+                    // and Close keeps its corner.
+                    .child(if cfg!(windows) {
+                        button(
+                            "props-native",
+                            t!("props.windows_properties"),
+                            cx.listener(|this, _: &ClickEvent, window, _| {
+                                this.windows_properties(window);
+                            }),
+                        )
+                        .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    })
                     .child(button(
                         "props-close",
                         t!("props.close"),
