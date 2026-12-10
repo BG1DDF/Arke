@@ -222,6 +222,13 @@ impl Workspace {
         page.search_box()
     }
 
+    /// Whether the shown page's search box has the keyboard (tests).
+    #[cfg(test)]
+    pub(crate) fn page_search_focused_for_test(&self, window: &Window, cx: &App) -> bool {
+        self.shown_page_search(cx)
+            .is_some_and(|search| search.read(cx).is_focused(window, cx))
+    }
+
     /// Ctrl+F on a page: the page's own search box takes it (#559), whatever the page; returns
     /// `false` when the page has none, so the key goes to the folder under it as before (#77).
     pub(super) fn focus_page_search(
