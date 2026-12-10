@@ -47,6 +47,26 @@ const fn wall(t: LocalTime) -> WallClock {
     }
 }
 
+/// The words of Arke's desktop entries in each of its languages, English first as the keys
+/// without a locale suffix.
+fn entry_words() -> Vec<desktop_entry::Words> {
+    let mut words: Vec<_> = crate::texts::locales()
+        .map(|locale| desktop_entry::Words {
+            // Desktop entries name languages the POSIX way: `zh_TW`, not `zh-TW`.
+            locale: if locale == "en" {
+                String::new()
+            } else {
+                locale.replace('-', "_")
+            },
+            generic_name: t!("settings.menu_entry_kind", locale = locale).into_owned(),
+            comment: t!("settings.menu_entry_comment", locale = locale).into_owned(),
+            new_window: t!("settings.menu_entry_new_window", locale = locale).into_owned(),
+        })
+        .collect();
+    words.sort_by_key(|w| !w.locale.is_empty());
+    words
+}
+
 /// The home folder and the user's own folders that exist, as places.
 fn folder_places(home: &Path) -> Vec<Place> {
     let label = home.file_name().map_or_else(
@@ -1001,7 +1021,7 @@ impl Shell for SystemShell {
             !arke_core::fs::is_ui_thread(),
             "set_autostart must not run on the UI thread"
         );
-        Ok(desktop_entry::set_autostart(on)?)
+        Ok(desktop_entry::set_autostart(on, &entry_words())?)
     }
 
     /// Arke in the application menu: its desktop entry and icon in the user's data folder.
@@ -1019,7 +1039,7 @@ impl Shell for SystemShell {
         } else {
             Vec::new()
         };
-        Ok(desktop_entry::set_menu_entry(on, &icons)?)
+        Ok(desktop_entry::set_menu_entry(on, &icons, &entry_words())?)
     }
 
     /// What the dock and the application menu know Arke's windows by.

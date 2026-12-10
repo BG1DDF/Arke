@@ -20,6 +20,18 @@ const KEYS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/keys.z"));
 /// What stands for a text a language doesn't have.
 const NONE: &str = "\u{1}";
 
+/// The languages Arke has texts in (`en`, `zh-TW`...).
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "only the Linux desktop entry lists every language"
+    )
+)]
+pub(crate) fn locales() -> impl Iterator<Item = &'static str> {
+    LANGUAGES.iter().map(|(name, _)| *name)
+}
+
 /// The text `packed` holds.
 pub(crate) fn unpack(packed: &[u8]) -> String {
     let mut text = String::new();

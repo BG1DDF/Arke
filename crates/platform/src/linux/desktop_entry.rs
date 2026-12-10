@@ -17,79 +17,38 @@ pub use super::APP_ID;
 /// The sizes of the icon installed, in pixels (square).
 pub const ICON_SIZES: [u32; 3] = [48, 128, 256];
 
-/// What Arke is, in the application menu: its name, its kind of program, its summary.
+/// Arke's name in the application menu, the same in every language.
 const NAME: &str = "Arke";
 
-/// The words of the entry that depend on the user's language: the locale suffix a desktop entry
-/// key takes (`GenericName[de]`), what Arke is, what it does, and the new window action's name.
-struct Words {
-    locale: &'static str,
-    generic_name: &'static str,
-    comment: &'static str,
-    new_window: &'static str,
+/// The words of the entry in one language. The app hands them in from its locale files, one
+/// `Words` per language, the one without a `locale` first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Words {
+    /// The locale suffix of the keys (`de` for `GenericName[de]`); empty for the keys without
+    /// one.
+    pub locale: String,
+    /// What kind of program Arke is (`File Manager`).
+    pub generic_name: String,
+    /// What it does.
+    pub comment: String,
+    /// The new window action's name.
+    pub new_window: String,
 }
 
-/// Arke's ten languages, English being the keys without a suffix.
-const WORDS: [Words; 9] = [
-    Words {
-        locale: "zh_TW",
-        generic_name: "檔案管理員",
-        comment: "瀏覽與管理檔案",
-        new_window: "開新視窗",
-    },
-    Words {
-        locale: "zh_CN",
-        generic_name: "文件管理器",
-        comment: "浏览和管理文件",
-        new_window: "新建窗口",
-    },
-    Words {
-        locale: "de",
-        generic_name: "Dateimanager",
-        comment: "Dateien durchsuchen und verwalten",
-        new_window: "Neues Fenster",
-    },
-    Words {
-        locale: "es",
-        generic_name: "Gestor de archivos",
-        comment: "Explora y administra tus archivos",
-        new_window: "Nueva ventana",
-    },
-    Words {
-        locale: "pt_BR",
-        generic_name: "Gerenciador de arquivos",
-        comment: "Navegue e gerencie seus arquivos",
-        new_window: "Nova janela",
-    },
-    Words {
-        locale: "ja",
-        generic_name: "ファイルマネージャー",
-        comment: "ファイルを閲覧して管理します",
-        new_window: "新しいウィンドウ",
-    },
-    Words {
-        locale: "ru",
-        generic_name: "Файловый менеджер",
-        comment: "Просмотр файлов и управление ими",
-        new_window: "Новое окно",
-    },
-    Words {
-        locale: "fr",
-        generic_name: "Gestionnaire de fichiers",
-        comment: "Parcourir et gérer vos fichiers",
-        new_window: "Nouvelle fenêtre",
-    },
-    Words {
-        locale: "ko",
-        generic_name: "파일 관리자",
-        comment: "파일을 탐색하고 관리합니다",
-        new_window: "새 창",
-    },
-];
-
-const GENERIC_NAME: &str = "File Manager";
-const COMMENT: &str = "Browse and manage your files";
-const NEW_WINDOW: &str = "New Window";
+/// The `key` lines of `words`, one per language: `key=...`, then `key[de]=...` and so on.
+fn localized(key: &str, words: &[Words], text: impl Fn(&Words) -> &str) -> Vec<String> {
+    words
+        .iter()
+        .map(|w| {
+            let text = value(text(w));
+            if w.locale.is_empty() {
+                format!("{key}={text}")
+            } else {
+                format!("{key}[{}]={text}", w.locale)
+            }
+        })
+        .collect()
+}
 
 /// The argument that starts Arke in the background, without a window (start at login).
 const BACKGROUND_ARG: &str = "--background";
@@ -216,8 +175,8 @@ fn exec_line(exe: &Path, args: &[&str]) -> io::Result<String> {
     Ok(value(&line))
 }
 
-/// The application menu's entry for the program at `exe`.
-pub fn menu_entry(exe: &Path) -> io::Result<String> {
+/// The application menu's entry for the program at `exe`, in the languages of `words`.
+pub fn menu_entry(exe: &Path, words: &[Words]) -> io::Result<String> {
     let exec = exec_line(exe, &["%U"])?;
     let new_window = exec_line(exe, &[NEW_WINDOW_ARG, "%U"])?;
     let mut lines = vec![
@@ -225,19 +184,9 @@ pub fn menu_entry(exe: &Path) -> io::Result<String> {
         "Type=Application".to_owned(),
         "Version=1.5".to_owned(),
         format!("Name={NAME}"),
-        format!("GenericName={GENERIC_NAME}"),
     ];
-    lines.extend(
-        WORDS
-            .iter()
-            .map(|w| format!("GenericName[{}]={}", w.locale, w.generic_name)),
-    );
-    lines.push(format!("Comment={COMMENT}"));
-    lines.extend(
-        WORDS
-            .iter()
-            .map(|w| format!("Comment[{}]={}", w.locale, w.comment)),
-    );
+    lines.extend(localized("GenericName", words, |w| &w.generic_name));
+    lines.extend(localized("Comment", words, |w| &w.comment));
     lines.extend([
         format!("Exec={exec}"),
         format!("Icon={APP_ID}"),
@@ -249,13 +198,8 @@ pub fn menu_entry(exe: &Path) -> io::Result<String> {
         "Actions=new-window;".to_owned(),
         String::new(),
         "[Desktop Action new-window]".to_owned(),
-        format!("Name={NEW_WINDOW}"),
     ]);
-    lines.extend(
-        WORDS
-            .iter()
-            .map(|w| format!("Name[{}]={}", w.locale, w.new_window)),
-    );
+    lines.extend(localized("Name", words, |w| &w.new_window));
     lines.push(format!("Exec={new_window}"));
     Ok(entry_text(&lines))
 }
@@ -268,20 +212,15 @@ fn entry_text(lines: &[String]) -> String {
 }
 
 /// The start at login entry for the program at `exe`: it starts in the background, like the
-/// shortcut in Windows' Startup folder.
-pub fn autostart_entry(exe: &Path) -> io::Result<String> {
+/// shortcut in Windows' Startup folder. Its comment is in the languages of `words`.
+pub fn autostart_entry(exe: &Path, words: &[Words]) -> io::Result<String> {
     let exec = exec_line(exe, &[BACKGROUND_ARG])?;
     let mut lines = vec![
         "[Desktop Entry]".to_owned(),
         "Type=Application".to_owned(),
         format!("Name={NAME}"),
-        format!("Comment={COMMENT}"),
     ];
-    lines.extend(
-        WORDS
-            .iter()
-            .map(|w| format!("Comment[{}]={}", w.locale, w.comment)),
-    );
+    lines.extend(localized("Comment", words, |w| &w.comment));
     lines.extend([
         format!("Exec={exec}"),
         format!("Icon={APP_ID}"),
@@ -323,13 +262,14 @@ fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Puts the menu entry for `exe` and `icons` (size in pixels, PNG file) under `homes`, or takes
-/// them away.
+/// Puts the menu entry for `exe` and `icons` (size in pixels, PNG file) under `homes`, in the
+/// languages of `words`, or takes them away.
 pub fn write_menu_entry(
     homes: &Homes,
     on: bool,
     exe: &Path,
     icons: &[(u32, Vec<u8>)],
+    words: &[Words],
 ) -> io::Result<()> {
     if !on {
         remove(&homes.menu_file())?;
@@ -342,13 +282,17 @@ pub fn write_menu_entry(
     for (size, png) in icons {
         write_atomic(&homes.icon_file(*size), png)?;
     }
-    write_atomic(&homes.menu_file(), menu_entry(exe)?.as_bytes())
+    write_atomic(&homes.menu_file(), menu_entry(exe, words)?.as_bytes())
 }
 
-/// Puts the start at login entry for `exe` under `homes`, or takes it away.
-pub fn write_autostart(homes: &Homes, on: bool, exe: &Path) -> io::Result<()> {
+/// Puts the start at login entry for `exe` under `homes`, in the languages of `words`, or takes
+/// it away.
+pub fn write_autostart(homes: &Homes, on: bool, exe: &Path, words: &[Words]) -> io::Result<()> {
     if on {
-        write_atomic(&homes.autostart_file(), autostart_entry(exe)?.as_bytes())
+        write_atomic(
+            &homes.autostart_file(),
+            autostart_entry(exe, words)?.as_bytes(),
+        )
     } else {
         remove(&homes.autostart_file())
     }
@@ -357,9 +301,9 @@ pub fn write_autostart(homes: &Homes, on: bool, exe: &Path) -> io::Result<()> {
 /// Adds or removes Arke's application menu entry and icons for the user, then asks
 /// `update-desktop-database` to refresh the type to program index (best effort: desktops that
 /// don't need it, or don't have it, work without). Slow: not for the UI thread.
-pub fn set_menu_entry(on: bool, icons: &[(u32, Vec<u8>)]) -> io::Result<()> {
+pub fn set_menu_entry(on: bool, icons: &[(u32, Vec<u8>)], words: &[Words]) -> io::Result<()> {
     let homes = no_home(Homes::from_env())?;
-    write_menu_entry(&homes, on, &launcher()?, icons)?;
+    write_menu_entry(&homes, on, &launcher()?, icons, words)?;
     let applications = homes.applications();
     if applications.is_dir() {
         let _ = std::process::Command::new("update-desktop-database")
@@ -373,9 +317,9 @@ pub fn set_menu_entry(on: bool, icons: &[(u32, Vec<u8>)]) -> io::Result<()> {
 }
 
 /// Adds or removes Arke's start at login entry for the user. Slow: not for the UI thread.
-pub fn set_autostart(on: bool) -> io::Result<()> {
+pub fn set_autostart(on: bool, words: &[Words]) -> io::Result<()> {
     let homes = no_home(Homes::from_env())?;
-    write_autostart(&homes, on, &launcher()?)
+    write_autostart(&homes, on, &launcher()?, words)
 }
 
 /// Whether the start at login entry is there and enabled.
@@ -480,13 +424,27 @@ mod tests {
         assert_eq!(exec_line(Path::new("/a\nb"), &[]).unwrap(), "\"/a\\nb\"");
     }
 
+    /// English, and German with a backslash to escape.
+    fn words() -> Vec<Words> {
+        let words = |locale: &str, generic_name: &str, comment: &str, new_window: &str| Words {
+            locale: locale.to_owned(),
+            generic_name: generic_name.to_owned(),
+            comment: comment.to_owned(),
+            new_window: new_window.to_owned(),
+        };
+        vec![
+            words("", "File Manager", "Browse files", "New Window"),
+            words("de", "Dateimanager", "Dateien\\Ordner", "Neues Fenster"),
+        ]
+    }
+
     #[test]
     fn the_menu_entry_has_what_the_spec_asks() {
-        let text = menu_entry(Path::new("/opt/Arke App/arke")).unwrap();
+        let text = menu_entry(Path::new("/opt/Arke App/arke"), &words()).unwrap();
         assert!(text.starts_with("[Desktop Entry]\nType=Application\n"));
         assert!(text.contains("\nName=Arke\n"));
-        assert!(text.contains("\nGenericName=File Manager\n"));
-        assert!(text.contains("\nGenericName[de]=Dateimanager\n"));
+        assert!(text.contains("\nGenericName=File Manager\nGenericName[de]=Dateimanager\n"));
+        assert!(text.contains("\nComment=Browse files\nComment[de]=Dateien\\\\Ordner\n"));
         assert!(text.contains("\nExec=\"/opt/Arke App/arke\" %U\n"));
         assert!(text.contains("\nIcon=io.github.koimsurai.Arke\n"));
         assert!(text.contains("\nTerminal=false\n"));
@@ -500,13 +458,14 @@ mod tests {
         // The action's keys come after its header.
         let (main, action) = text.split_once("[Desktop Action new-window]").unwrap();
         assert!(!main.contains("--new-window"));
-        assert!(action.contains("Name=New Window\n"));
+        assert!(action.contains("\nName=New Window\nName[de]=Neues Fenster\n"));
         assert!(!text.contains("--background"));
     }
 
     #[test]
     fn the_autostart_entry_starts_in_the_background() {
-        let text = autostart_entry(Path::new("/usr/bin/arke")).unwrap();
+        let text = autostart_entry(Path::new("/usr/bin/arke"), &words()).unwrap();
+        assert!(text.contains("\nName=Arke\nComment=Browse files\nComment[de]="));
         assert!(text.contains("\nExec=/usr/bin/arke --background\n"));
         assert!(text.contains("\nX-GNOME-Autostart-enabled=true\n"));
         assert!(text.contains("\nTerminal=false\n"));
@@ -517,7 +476,7 @@ mod tests {
     fn a_path_that_is_not_utf8_is_refused() {
         use std::os::unix::ffi::OsStrExt as _;
         let path = Path::new(std::ffi::OsStr::from_bytes(b"/a/\xff"));
-        assert!(menu_entry(path).is_err());
+        assert!(menu_entry(path, &words()).is_err());
     }
 
     #[test]
@@ -526,8 +485,8 @@ mod tests {
         let h = homes(dir.path());
         let exe = Path::new("/usr/bin/arke");
         let icons = vec![(48, b"png48".to_vec()), (128, b"png128".to_vec())];
-        write_menu_entry(&h, true, exe, &icons).unwrap();
-        write_autostart(&h, true, exe).unwrap();
+        write_menu_entry(&h, true, exe, &icons, &words()).unwrap();
+        write_autostart(&h, true, exe, &words()).unwrap();
         assert!(h.menu_file().is_file());
         assert!(h.autostart_file().is_file());
         assert_eq!(fs::read(h.icon_file(48)).unwrap(), b"png48");
@@ -539,24 +498,24 @@ mod tests {
             .collect();
         assert_eq!(left.len(), 1);
         // Again changes nothing and fails nothing.
-        write_menu_entry(&h, true, exe, &icons).unwrap();
-        write_menu_entry(&h, false, exe, &[]).unwrap();
-        write_autostart(&h, false, exe).unwrap();
+        write_menu_entry(&h, true, exe, &icons, &words()).unwrap();
+        write_menu_entry(&h, false, exe, &[], &words()).unwrap();
+        write_autostart(&h, false, exe, &words()).unwrap();
         assert!(!h.menu_file().exists());
         assert!(!h.autostart_file().exists());
         assert!(!h.icon_file(48).exists());
         assert!(!h.icon_file(128).exists());
         // Taking away what was never there is fine too.
-        write_menu_entry(&h, false, exe, &[]).unwrap();
-        write_autostart(&h, false, exe).unwrap();
+        write_menu_entry(&h, false, exe, &[], &words()).unwrap();
+        write_autostart(&h, false, exe, &words()).unwrap();
     }
 
     #[test]
     fn an_old_entry_is_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let h = homes(dir.path());
-        write_menu_entry(&h, true, Path::new("/old/arke"), &[]).unwrap();
-        write_menu_entry(&h, true, Path::new("/new/arke"), &[]).unwrap();
+        write_menu_entry(&h, true, Path::new("/old/arke"), &[], &words()).unwrap();
+        write_menu_entry(&h, true, Path::new("/new/arke"), &[], &words()).unwrap();
         let text = fs::read_to_string(h.menu_file()).unwrap();
         assert!(text.contains("Exec=/new/arke %U"));
         assert!(!text.contains("/old/arke"));
