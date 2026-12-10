@@ -1267,7 +1267,8 @@ impl Default for Settings {
             external_copy: String::new(),
             double_click_up: false,
             folder_sizes: true,
-            hide_dotfiles: false,
+            // As every Linux file manager does: the home folder is full of them.
+            hide_dotfiles: cfg!(unix),
             show_protected: false,
             single_click: false,
             point_to_select: true,
