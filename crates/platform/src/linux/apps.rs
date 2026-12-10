@@ -24,6 +24,9 @@ pub struct DesktopEntry {
     pub terminal: bool,
     /// The types it opens, as it declares them.
     pub mime_types: Vec<String>,
+    /// Whether application lists show it: not `NoDisplay`, and not hidden from the current
+    /// desktop by `OnlyShowIn` / `NotShowIn`. Entries that aren't shown can still be launched.
+    pub shown: bool,
 }
 
 /// The entry with id `id` (`foo-bar.desktop` may also be `foo/bar.desktop`), from the most
@@ -55,18 +58,29 @@ pub fn default_for(db: &MimeDb, mime: &str) -> Option<DesktopEntry> {
 }
 
 /// Every app that opens `mime`, the default first, each once. Text types include the text
-/// editors; nothing includes the apps for any file at all.
+/// editors; nothing includes the apps for any file at all. Apps the desktop doesn't list
+/// (`NoDisplay`, other desktops') are left out, as GTK's app chooser does, except the one the
+/// user's or the system's `mimeapps.list` names as the default.
 pub fn all_for(db: &MimeDb, mime: &str) -> Vec<DesktopEntry> {
     let lists = Lists::read();
+    let lineage = db.lineage(mime);
     let mut ids: Vec<String> = Vec::new();
-    for m in db.lineage(mime).iter().filter(|m| *m != OCTET_STREAM) {
+    for m in lineage.iter().filter(|m| *m != OCTET_STREAM) {
         for id in lists.candidates(m) {
             if !ids.contains(&id) {
                 ids.push(id);
             }
         }
     }
-    ids.iter().filter_map(|id| find(id)).collect()
+    let chosen = lineage
+        .iter()
+        .filter(|m| *m != OCTET_STREAM)
+        .find_map(|m| lists.chosen(m).into_iter().find_map(|id| find(&id)))
+        .map(|e| e.id);
+    ids.iter()
+        .filter_map(|id| find(id))
+        .filter(|e| e.shown || chosen.as_deref() == Some(e.id.as_str()))
+        .collect()
 }
 
 /// The `mimeapps.list` files and `mimeinfo.cache` files, most important first.
@@ -118,6 +132,24 @@ impl Lists {
             .map(|text| ini_section(&text, "MIME Cache"))
             .collect();
         Self { lists, caches }
+    }
+
+    /// The ids `[Default Applications]` names for `mime`, in order, without the removed ones.
+    fn chosen(&self, mime: &str) -> Vec<String> {
+        let removed: Vec<&String> = self
+            .lists
+            .iter()
+            .flat_map(|l| &l.removed)
+            .filter(|(k, _)| k == mime)
+            .flat_map(|(_, ids)| ids)
+            .collect();
+        self.lists
+            .iter()
+            .flat_map(|l| &l.defaults)
+            .filter(|(k, _)| k == mime)
+            .flat_map(|(_, ids)| ids.iter().cloned())
+            .filter(|id| !removed.contains(&id))
+            .collect()
     }
 
     /// The ids that may open `mime`, in order of preference; not yet checked for being
@@ -222,6 +254,42 @@ pub fn parse_file(text: &str, path: &Path) -> Option<DesktopEntry> {
 /// The `[Desktop Entry]` group of an entry; `None` for one that isn't an installed application
 /// (`Hidden`, another `Type`, a missing `TryExec`, no `Exec`).
 fn parse(text: &str, id: &str, path: &Path, locales: &[String]) -> Option<DesktopEntry> {
+    let translate =
+        |domain: &str, message: &str| super::gettext::translate(domain, locales, message);
+    parse_with(
+        text,
+        id,
+        path,
+        locales,
+        &super::xdg::current_desktops(),
+        &translate,
+    )
+}
+
+/// Whether a list shows an entry in the session of `desktops` (lowercase): as GLib decides,
+/// `OnlyShowIn` must name one of them and `NotShowIn` none. Without a named desktop it can't
+/// tell, and shows the entry.
+fn shown_in(only: &[String], not: &[String], desktops: &[String]) -> bool {
+    let named = |list: &[String], d: &String| list.iter().any(|n| n.eq_ignore_ascii_case(d));
+    if desktops.is_empty() {
+        return true;
+    }
+    if !only.is_empty() && !desktops.iter().any(|d| named(only, d)) {
+        return false;
+    }
+    !desktops.iter().any(|d| named(not, d))
+}
+
+/// `parse` with the desktops and the gettext lookup (domain, then English text, gives the
+/// translation) given.
+fn parse_with(
+    text: &str,
+    id: &str,
+    path: &Path,
+    locales: &[String],
+    desktops: &[String],
+    translate: &dyn Fn(&str, &str) -> Option<String>,
+) -> Option<DesktopEntry> {
     let mut inside = false;
     let mut fields: Vec<(&str, &str)> = Vec::new();
     for line in text.lines().map(str::trim) {
@@ -242,13 +310,30 @@ fn parse(text: &str, id: &str, path: &Path, locales: &[String]) -> Option<Deskto
             .find(|(k, _)| *k == key)
             .map(|(_, v)| unescape(v))
     };
+    // Ubuntu and Mint keep the translations in language packs; the entry names their domain.
+    let domain = get("X-Ubuntu-Gettext-Domain")
+        .or_else(|| get("X-GNOME-Gettext-Domain"))
+        .filter(|d| !d.is_empty());
     let localized = |key: &str| {
         locales
             .iter()
             .find_map(|l| get(&format!("{key}[{l}]")))
-            .or_else(|| get(key))
+            .or_else(|| {
+                let plain = get(key)?;
+                let translated = domain.as_deref().and_then(|d| translate(d, &plain));
+                Some(translated.unwrap_or(plain))
+            })
     };
     let yes = |key: &str| get(key).is_some_and(|v| v == "true");
+    let list = |key: &str| -> Vec<String> {
+        get(key).map_or_else(Vec::new, |v| {
+            v.split(';')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+    };
     if yes("Hidden") || get("Type").is_some_and(|t| t != "Application") {
         return None;
     }
@@ -270,6 +355,7 @@ fn parse(text: &str, id: &str, path: &Path, locales: &[String]) -> Option<Deskto
                 .map(str::to_owned)
                 .collect()
         }),
+        shown: !yes("NoDisplay") && shown_in(&list("OnlyShowIn"), &list("NotShowIn"), desktops),
     })
 }
 
@@ -426,7 +512,10 @@ fn split_exec(exec: &str) -> Option<Vec<String>> {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{DesktopEntry, command_lines, ini_section, locale_keys, parse, split_exec};
+    use super::{
+        DesktopEntry, command_lines, ini_section, locale_keys, parse, parse_with, shown_in,
+        split_exec,
+    };
 
     const EDITOR: &str = "\
 [Desktop Entry]
@@ -452,6 +541,7 @@ Exec=gnome-text-editor --new-window
             icon: Some("app".into()),
             terminal: false,
             mime_types: Vec::new(),
+            shown: true,
         }
     }
 
@@ -480,6 +570,59 @@ Exec=gnome-text-editor --new-window
         assert_eq!(parsed("C").name, "Text Editor");
         let hidden = EDITOR.replace("Type=Application", "Hidden=true");
         assert_eq!(parse(&hidden, "x.desktop", path, &[]), None);
+    }
+
+    #[test]
+    fn names_without_a_translation_come_from_the_gettext_domain() {
+        let text = "[Desktop Entry]\nName=Image Viewer\nName[de]=Bildbetrachter\n\
+                    Exec=eog %U\nType=Application\nX-Ubuntu-Gettext-Domain=eog\n";
+        let path = Path::new("/usr/share/applications/org.gnome.eog.desktop");
+        let catalog = |domain: &str, message: &str| {
+            (domain == "eog" && message == "Image Viewer").then(|| "影像檢視器".to_owned())
+        };
+        let name = |locale: &str, text: &str| {
+            parse_with(
+                text,
+                "org.gnome.eog.desktop",
+                path,
+                &locale_keys(locale),
+                &[],
+                &catalog,
+            )
+            .unwrap()
+            .name
+        };
+        assert_eq!(name("zh_TW.UTF-8", text), "影像檢視器");
+        // A translation in the file wins; no domain means no lookup.
+        assert_eq!(name("de_DE.UTF-8", text), "Bildbetrachter");
+        let gnome = text.replace("X-Ubuntu-Gettext-Domain", "X-GNOME-Gettext-Domain");
+        assert_eq!(name("zh_TW.UTF-8", &gnome), "影像檢視器");
+        let plain = text.replace("X-Ubuntu-Gettext-Domain=eog\n", "");
+        assert_eq!(name("zh_TW.UTF-8", &plain), "Image Viewer");
+        let other = text.replace("=eog\n", "=other\n");
+        assert_eq!(name("zh_TW.UTF-8", &other), "Image Viewer");
+    }
+
+    #[test]
+    fn entries_the_desktop_does_not_list_are_not_shown() {
+        let path = Path::new("/usr/share/applications/a.desktop");
+        let no = |_: &str, _: &str| None;
+        let shown = |extra: &str, desktops: &[&str]| {
+            let text = format!("[Desktop Entry]\nName=A\nExec=a\nType=Application\n{extra}\n");
+            let desktops: Vec<String> = desktops.iter().map(|d| (*d).to_owned()).collect();
+            parse_with(&text, "a.desktop", path, &[], &desktops, &no)
+                .unwrap()
+                .shown
+        };
+        assert!(shown("", &["gnome"]));
+        assert!(!shown("NoDisplay=true", &["gnome"]));
+        assert!(shown("NoDisplay=false", &["gnome"]));
+        assert!(shown("OnlyShowIn=GNOME;Unity;", &["ubuntu", "gnome"]));
+        assert!(!shown("OnlyShowIn=KDE;", &["ubuntu", "gnome"]));
+        assert!(!shown("NotShowIn=GNOME;", &["ubuntu", "gnome"]));
+        assert!(shown("NotShowIn=KDE;", &["gnome"]));
+        assert!(shown("OnlyShowIn=KDE;", &[]));
+        assert!(shown_in(&[], &[], &[]));
     }
 
     #[test]

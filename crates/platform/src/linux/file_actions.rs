@@ -235,6 +235,8 @@ fn groups(text: &str) -> Vec<(&str, Vec<(&str, &str)>)> {
 struct Group<'a> {
     fields: &'a [(&'a str, &'a str)],
     locales: &'a [String],
+    /// The gettext domain that holds the translations a language pack took out of the file.
+    domain: Option<String>,
 }
 
 impl Group<'_> {
@@ -249,7 +251,14 @@ impl Group<'_> {
         self.locales
             .iter()
             .find_map(|l| self.get(&format!("{key}[{l}]")))
-            .or_else(|| self.get(key))
+            .or_else(|| {
+                let plain = self.get(key)?;
+                let translated = self
+                    .domain
+                    .as_deref()
+                    .and_then(|d| super::gettext::translate(d, self.locales, &plain));
+                Some(translated.unwrap_or(plain))
+            })
     }
 
     fn yes(&self, key: &str) -> bool {
@@ -278,9 +287,22 @@ fn group<'a>(
     name: &str,
     locales: &'a [String],
 ) -> Option<Group<'a>> {
+    // The domain is named in the main group; an action group takes it from there.
+    let domain = ["Desktop Entry", name].iter().find_map(|n| {
+        let (_, fields) = all.iter().find(|(g, _)| g == n)?;
+        ["X-Ubuntu-Gettext-Domain", "X-GNOME-Gettext-Domain"]
+            .iter()
+            .find_map(|key| fields.iter().find(|(k, _)| k == key))
+            .map(|(_, v)| (*v).to_owned())
+            .filter(|v| !v.is_empty())
+    });
     all.iter()
         .find(|(n, _)| *n == name)
-        .map(|(_, fields)| Group { fields, locales })
+        .map(|(_, fields)| Group {
+            fields,
+            locales,
+            domain,
+        })
 }
 
 // KDE's service menus.
@@ -447,6 +469,7 @@ impl ServiceMenu {
                         icon: action.icon.clone(),
                         terminal: action.terminal,
                         mime_types: Vec::new(),
+                        shown: true,
                     };
                     let launches = apps::command_lines(&entry, &files)
                         .into_iter()
