@@ -37,6 +37,13 @@ the menu entry and icons under `~/.local/share`. Running it again updates or rep
 
 The menu entry comes from the program (`arke --desktop-entry`), in all of Arke's languages, so
 `bundle.sh` runs the program it packages: build each architecture on its own kind of machine.
+So does the polkit action (`arke --polkit-policy`,
+`/usr/share/polkit-1/actions/io.github.koimsurai.Arke.policy`), for "Continue as
+administrator": `pkexec` starts `/usr/bin/arke --admin-helper` as root, and the action gives its
+prompt Arke's words and keeps the permission a few minutes (`auth_admin_keep`). The tarball
+doesn't install it: the action names `/usr/bin/arke`, and a copy in `~/.local` is a program the
+user can replace, so root shouldn't trust it beyond what `pkexec` asks each time. There `pkexec`
+shows its own generic prompt, for every operation.
 
 ## Which systems
 

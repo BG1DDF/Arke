@@ -47,6 +47,10 @@ app="$work/arke.app"
 install -Dm755 "$program" "$app/bin/arke"
 "$app/bin/arke" --desktop-entry >"$work/entry.desktop"
 install -Dm644 "$work/entry.desktop" "$app/share/applications/$app_id.desktop"
+# The polkit action for "Continue as administrator" (`arke --admin-helper` as root), for the
+# packages to install; install.sh leaves it out (it names /usr/bin/arke, see README.md).
+"$app/bin/arke" --polkit-policy >"$work/arke.policy"
+install -Dm644 "$work/arke.policy" "$app/share/polkit-1/actions/$app_id.policy"
 for size in 48 128 256; do
     install -Dm644 "$here/icons/arke-$size.png" \
         "$app/share/icons/hicolor/${size}x$size/apps/$app_id.png"

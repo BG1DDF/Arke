@@ -37,6 +37,13 @@ contents:
     expand: true
     file_info:
       mode: 0644
+  # "Continue as administrator": the prompt's words and `auth_admin_keep` for /usr/bin/arke
+  # --admin-helper (crates/app/src/platform/linux/admin.rs).
+  - src: ${ARKE_APP_DIR}/share/polkit-1/actions/io.github.koimsurai.Arke.policy
+    dst: /usr/share/polkit-1/actions/io.github.koimsurai.Arke.policy
+    expand: true
+    file_info:
+      mode: 0644
   - src: ${ARKE_APP_DIR}/share/icons/hicolor/48x48/apps/io.github.koimsurai.Arke.png
     dst: /usr/share/icons/hicolor/48x48/apps/io.github.koimsurai.Arke.png
     expand: true
