@@ -76,3 +76,9 @@ pub(crate) fn is_network_path(path: &std::path::Path) -> bool {
 pub(crate) fn watch_drives() -> flume::Receiver<crate::platform::DriveEvent> {
     arke_platform::linux::mount_watch::watch_drives()
 }
+
+/// The HTTP transport for WebDAV: ureq with the distribution's certificates and the
+/// environment's proxy (`arke_platform::linux::dav`).
+pub(crate) fn webdav_transport() -> Option<std::sync::Arc<dyn arke_remote::dav::Transport>> {
+    arke_platform::linux::dav::webdav_transport()
+}

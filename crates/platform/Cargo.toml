@@ -29,6 +29,8 @@ tempfile = { workspace = true, optional = true }
 libc.workspace = true
 # The session bus: the desktop's settings through the XDG desktop portal (`linux/desktop.rs`)
 zbus.workspace = true
+# HTTP for update checks and WebDAV places (`linux/http.rs`, `linux/dav.rs`)
+ureq.workspace = true
 
 # Each system's layer is its own module (`windows.rs`, `linux.rs`).
 [target.'cfg(windows)'.dependencies]

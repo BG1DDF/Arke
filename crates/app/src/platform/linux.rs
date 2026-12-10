@@ -2,8 +2,9 @@
 //! `unported.rs` for everything else, under the same names. As more is ported, the stand-ins
 //! taken from there give way to modules of Linux's own.
 
+pub(crate) mod http;
 pub(crate) mod shell;
 pub(crate) mod sys;
 
-pub(crate) use super::unported::{SharedTexture, VirtualDrop, http, takeover, tray};
+pub(crate) use super::unported::{SharedTexture, VirtualDrop, takeover, tray};
 pub(crate) use shell::SystemShell;
