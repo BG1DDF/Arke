@@ -286,10 +286,19 @@ impl Fs for RealFs {
     fn read_head(&self, path: &Path, len: u64) -> io::Result<Vec<u8>> {
         use std::io::Read as _;
         debug_assert_not_ui_thread("read_head", path);
+        let file = std::fs::File::open(path)?;
+        // Only what is asked for: a disk set to read far ahead (8 MiB on many NAS disks) would
+        // otherwise read ten times the 128 KiB a photo's preview takes, for each photo shown. A
+        // read of the whole file opens it again, with the kernel's usual readahead.
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd as _;
+            // SAFETY: the descriptor is the open file's own, alive for the call; the advice only
+            // changes how this open file is read ahead.
+            let _ = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_RANDOM) };
+        }
         let mut bytes = Vec::new();
-        std::fs::File::open(path)?
-            .take(len)
-            .read_to_end(&mut bytes)?;
+        file.take(len).read_to_end(&mut bytes)?;
         Ok(bytes)
     }
 
