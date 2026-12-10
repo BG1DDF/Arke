@@ -931,13 +931,16 @@ impl Render for DragPreview {
 }
 
 /// Volume or share root: the first path component, lowercased. Each server and each phone is a
-/// volume of its own (its origin).
+/// volume of its own (its origin). Without drive letters, the mount point the path is on.
 pub(crate) fn volume(path: &Path) -> Option<String> {
     if let Some(url) = arke_core::remote::RemoteUrl::from_path(path) {
         return Some(url.origin());
     }
     match path.components().next()? {
         Component::Prefix(p) => Some(p.as_os_str().to_string_lossy().to_ascii_lowercase()),
+        #[cfg(not(windows))]
+        Component::RootDir => crate::platform::sys::mount_point_of(path)
+            .map(|point| point.to_string_lossy().into_owned()),
         _ => None,
     }
 }
@@ -2569,6 +2572,26 @@ mod tests {
         let two = [PathBuf::from(r"C:\a\x"), PathBuf::from(r"D:\b\y")];
         assert_eq!(common_volume(&two), None);
         assert_eq!(common_volume(&[]), None);
+    }
+
+    /// Without drive letters a volume is the mount point: folders on one file system share it, so
+    /// a drag between them moves, and `/proc` is a file system of its own on every Linux.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_volume_is_the_mount_point_on_linux() {
+        assert_eq!(
+            volume(Path::new("/proc/self/status")).as_deref(),
+            Some("/proc")
+        );
+        let one = [PathBuf::from("/proc/self"), PathBuf::from("/proc/1")];
+        assert_eq!(common_volume(&one).as_deref(), Some("/proc"));
+        assert!(volume(Path::new("/etc")).is_some());
+        assert_ne!(volume(Path::new("/etc")), volume(Path::new("/proc")));
+        assert_eq!(volume(Path::new("relative/name")), None);
+        assert_eq!(
+            volume(Path::new("sftp://u@h/a/x.txt")),
+            volume(Path::new("sftp://u@h/b"))
+        );
     }
 
     #[test]

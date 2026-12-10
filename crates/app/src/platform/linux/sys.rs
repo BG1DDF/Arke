@@ -188,3 +188,28 @@ pub(crate) fn mount_points() -> Vec<std::path::PathBuf> {
         .map(|mount| mount.point)
         .collect()
 }
+
+/// The mount point `path` is on, the part a drive letter is on Windows: what a drag compares to
+/// tell a move from a copy (`explorer::dnd::volume`). `path` isn't resolved, so a link to another
+/// disk counts as on the link's. The mount table is read again at most every two seconds; the
+/// read is of the kernel's memory, never of a disk or a server, so the UI thread may ask.
+pub(crate) fn mount_point_of(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    /// The mount points and when they were read.
+    static POINTS: parking_lot::Mutex<
+        Option<(std::time::Instant, std::sync::Arc<[std::path::PathBuf]>)>,
+    > = parking_lot::Mutex::new(None);
+    let points = {
+        let mut points = POINTS.lock();
+        match &*points {
+            Some((read, known)) if read.elapsed() < std::time::Duration::from_secs(2) => {
+                std::sync::Arc::clone(known)
+            }
+            _ => {
+                let known: std::sync::Arc<[std::path::PathBuf]> = mount_points().into();
+                *points = Some((std::time::Instant::now(), std::sync::Arc::clone(&known)));
+                known
+            }
+        }
+    };
+    crate::media::mount_root(&points, path)
+}

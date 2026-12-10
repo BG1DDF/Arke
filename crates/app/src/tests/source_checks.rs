@@ -875,6 +875,10 @@ const SHARED_STATE: &[(&str, &str)] = &[
         "start-once guard; never drawn",
     ),
     (
+        "platform/linux/sys.rs POINTS",
+        "the mount table a drag compares volumes by, read again every two seconds; never drawn",
+    ),
+    (
         "platform/linux/sys.rs READING",
         "a read of the desktop's settings is under way; never drawn",
     ),

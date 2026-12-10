@@ -302,6 +302,12 @@ pub(crate) fn mount_points() -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// The mount point `path` is on: not known here, so a drag copies between any two folders.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
+pub(crate) fn mount_point_of(_path: &Path) -> Option<PathBuf> {
+    None
+}
+
 /// Whether `path` is on the network: not told here, so not.
 #[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn is_network_path(_path: &Path) -> bool {
