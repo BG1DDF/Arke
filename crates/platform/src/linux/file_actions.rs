@@ -1,5 +1,6 @@
 //! What other file managers add to their menus, for Arke's "More options" on Linux: KDE's
-//! service menus (Dolphin's), Nemo's actions (Cinnamon's) and GNOME Files' scripts. Each kind is
+//! service menus (Dolphin's), Nemo's actions (Cinnamon's), Thunar's custom actions (`thunar.rs`),
+//! Caja's FileManager-Actions (`caja.rs`) and GNOME Files' scripts. Each kind is
 //! read from the folders its file manager reads, matched to the items as it matches them and
 //! started with them as it starts them.
 //!
@@ -9,6 +10,9 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+
+mod caja;
+mod thunar;
 
 use super::apps::{self, DesktopEntry};
 use super::file_manager::file_uri;
@@ -98,6 +102,8 @@ pub enum Probe {
 pub struct Catalog {
     kde: Vec<ServiceMenu>,
     nemo: Vec<NemoAction>,
+    thunar: Vec<thunar::Action>,
+    caja: Vec<caja::Node>,
     scripts: Vec<Script>,
 }
 
@@ -130,16 +136,30 @@ impl Catalog {
             nemo.extend(parse_nemo_action(&text, &path, &locales, &installed));
         }
 
+        let thunar = thunar::read(&locales);
+        let caja = caja::read(&locales, &installed);
+
         let scripts = home.map_or_else(Vec::new, |h| read_scripts(&h.join("nautilus/scripts"), 0));
-        Self { kde, nemo, scripts }
+        Self {
+            kde,
+            nemo,
+            thunar,
+            caja,
+            scripts,
+        }
     }
 
     /// Whether nothing is installed at all.
     pub fn is_empty(&self) -> bool {
-        self.kde.is_empty() && self.nemo.is_empty() && self.scripts.is_empty()
+        self.kde.is_empty()
+            && self.nemo.is_empty()
+            && self.thunar.is_empty()
+            && self.caja.is_empty()
+            && self.scripts.is_empty()
     }
 
-    /// The rows for `selection`: KDE's, Nemo's, then the scripts under `scripts_label`, apart.
+    /// The rows for `selection`: KDE's, Nemo's, Thunar's, Caja's, then the scripts under
+    /// `scripts_label`, apart.
     /// `types` gives an item's type and what it is a kind of (`MimeDb::lineage`).
     pub fn menu(
         &self,
@@ -158,6 +178,15 @@ impl Catalog {
         if !nemo.is_empty() {
             out.push(Entry::Separator);
             out.extend(nemo);
+        }
+        for rows in [
+            thunar::rows(&self.thunar, selection, types),
+            caja::rows(&self.caja, selection, types, probe),
+        ] {
+            if !rows.is_empty() {
+                out.push(Entry::Separator);
+                out.extend(rows);
+            }
         }
         if !self.scripts.is_empty() {
             out.push(Entry::Separator);

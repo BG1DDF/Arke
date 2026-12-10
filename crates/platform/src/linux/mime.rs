@@ -350,7 +350,7 @@ fn comment_in(xml: &str, languages: &[String]) -> Option<String> {
 }
 
 /// An element's `xml:lang`.
-fn language_of(e: &BytesStart) -> Option<String> {
+pub(super) fn language_of(e: &BytesStart) -> Option<String> {
     let mut attrs = e.attributes();
     attrs.with_checks(false);
     attrs
@@ -360,7 +360,7 @@ fn language_of(e: &BytesStart) -> Option<String> {
 }
 
 /// The character a reference (`&amp;`, `&#x41;`) stands for; unknown entities are dropped.
-fn ref_char(r: &BytesRef) -> Option<char> {
+pub(super) fn ref_char(r: &BytesRef) -> Option<char> {
     if let Ok(Some(c)) = r.resolve_char_ref() {
         return Some(c);
     }
