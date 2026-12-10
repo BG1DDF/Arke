@@ -383,7 +383,7 @@ fn on_off(on: bool) -> Cow<'static, str> {
 
 fn takeover_title(takeover: Takeover) -> Cow<'static, str> {
     match takeover {
-        Takeover::Off => t!("onboarding.takeover_off"),
+        Takeover::Off => t!(crate::onboarding::KEEP_TITLE),
         Takeover::Folders => t!("settings.takeover"),
         Takeover::FoldersAndWinE => t!("onboarding.takeover_all"),
     }
@@ -909,7 +909,7 @@ impl WelcomePage {
         let connect = self.connect_now(s);
         let (focus, (focused, keys)) = self.held(Group::Takeover, window);
         let page = cx.weak_entity();
-        let options = Takeover::ALL;
+        let options = Takeover::OFFERED;
         let on_pick: Vec<OnPick> = options
             .iter()
             .map(|&takeover| -> OnPick {

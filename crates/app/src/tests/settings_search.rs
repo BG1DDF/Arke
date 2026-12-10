@@ -186,6 +186,7 @@ const WINDOWS_ONLY: &[&str] = &[
     "settings.fast_copy",
     "settings.fast_recycle",
     "settings.service",
+    "settings.win_e",
 ];
 
 /// Every row the pages had before they were rearranged is found by its name, on the page it

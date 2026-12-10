@@ -4279,6 +4279,18 @@ settings.group_windows_shell:
   ru: "Windows"
   fr: "Windows"
   ko: "Windows"
+# The same group on Linux: opening folders in Arke and its entry in the application menu.
+settings.group_desktop_linux:
+  en: "Desktop"
+  zh-TW: "桌面環境"
+  zh-CN: "桌面环境"
+  de: "Desktop"
+  es: "Escritorio"
+  pt-BR: "Área de trabalho"
+  ja: "デスクトップ"
+  ru: "Рабочий стол"
+  fr: "Bureau"
+  ko: "데스크톱"
 settings.group_programs:
   en: "Other programs"
   zh-TW: "其他程式"

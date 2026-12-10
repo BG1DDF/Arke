@@ -334,6 +334,13 @@ fn sort_name(by: SortBy) -> Cow<'static, str> {
     }
 }
 
+/// The name of [`Takeover::Off`]: File Explorer, or whichever file manager the desktop has.
+pub(crate) const KEEP_TITLE: &str = if cfg!(windows) {
+    "onboarding.takeover_off"
+} else {
+    "onboarding.takeover_off_linux"
+};
+
 /// How Arke takes over from File Explorer (the page's third section). The same three switches as
 /// Settings › Integration, with the same rules: taking over needs Arke to keep running in the
 /// background, and Win+E only means something while Arke opens folders.
@@ -350,6 +357,13 @@ pub(crate) enum Takeover {
 
 impl Takeover {
     pub(crate) const ALL: [Self; 3] = [Self::Off, Self::Folders, Self::FoldersAndWinE];
+
+    /// The choices the page offers: Win+E and the File Explorer icon are Windows' own.
+    pub(crate) const OFFERED: &'static [Self] = if cfg!(windows) {
+        &Self::ALL
+    } else {
+        &[Self::Off, Self::Folders]
+    };
 
     /// What the settings have now.
     pub(crate) const fn of(s: &Settings) -> Self {

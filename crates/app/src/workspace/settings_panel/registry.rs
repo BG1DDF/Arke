@@ -306,7 +306,12 @@ pub(super) static GROUPS: &[GroupDef] = &[
     GroupDef::boxed(
         GroupId::WindowsShell,
         PageId::Integration,
-        Some("settings.group_windows_shell"),
+        // Opening folders and the application menu: Windows' there, the desktop's on Linux.
+        Some(if cfg!(windows) {
+            "settings.group_windows_shell"
+        } else {
+            "settings.group_desktop_linux"
+        }),
     ),
     GroupDef::boxed(
         GroupId::Programs,
@@ -1192,6 +1197,8 @@ pub(super) static ROWS: &[Row] = &[
     )
     .sub()
     .windows()
+    // A key and an icon only Windows has.
+    .when(|_| cfg!(windows))
     .holds(on_off!(win_e_opens_arke)),
     Row::new(
         (P::Integration, G::WindowsShell, 30),

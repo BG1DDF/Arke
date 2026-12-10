@@ -864,6 +864,19 @@ onboarding.takeover_off:
   ru: "Оставить Проводник"
   fr: "Garder l'Explorateur de fichiers"
   ko: "파일 탐색기 유지"
+# The same choice on Linux, where the desktop's own file manager (GNOME Files, Dolphin...) opens
+# folders until Arke does.
+onboarding.takeover_off_linux:
+  en: "Keep the current file manager"
+  zh-TW: "繼續用目前的檔案管理員"
+  zh-CN: "继续使用当前的文件管理器"
+  de: "Bisherigen Dateimanager behalten"
+  es: "Seguir con el gestor de archivos actual"
+  pt-BR: "Manter o gerenciador de arquivos atual"
+  ja: "今のファイル マネージャーのまま"
+  ru: "Оставить текущий файловый менеджер"
+  fr: "Garder le gestionnaire de fichiers actuel"
+  ko: "현재 파일 관리자 유지"
 onboarding.takeover_off_desc:
   en: "Arke opens only when you start it"
   zh-TW: "只有你自己啟動時才開 Arke"

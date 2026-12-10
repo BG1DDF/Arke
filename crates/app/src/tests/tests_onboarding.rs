@@ -222,7 +222,7 @@ fn the_recommended_values_leave_windows_alone(cx: &mut TestAppContext) {
     }
     let takeover = screen
         .with_role("RadioButton")
-        .find(|n| n.label() == t!("onboarding.takeover_off"))
+        .find(|n| n.label() == t!(crate::onboarding::KEEP_TITLE))
         .expect("the folder handling choices are read");
     assert_eq!(
         takeover.toggled(),
@@ -362,7 +362,13 @@ fn folder_handling_waits_for_get_started(cx: &mut TestAppContext) {
     first_run(cx);
     click(cx, "welcome-customize");
     let before = chosen(cx);
-    click(cx, "welcome-takeover-2");
+    // The most it offers: with Win+E on Windows, folders alone elsewhere.
+    if cfg!(windows) {
+        click(cx, "welcome-takeover-2");
+    } else {
+        assert!(cx.debug_bounds("welcome-takeover-2").is_none(), "no Win+E");
+        click(cx, "welcome-takeover-1");
+    }
     click(cx, "welcome-autostart");
     click(cx, "welcome-start-menu");
     assert_eq!(chosen(cx), before, "nothing until Get started");
@@ -374,7 +380,8 @@ fn folder_handling_waits_for_get_started(cx: &mut TestAppContext) {
 
     click(cx, "welcome-start-bottom");
     let s = settings(cx);
-    assert!(s.open_folders_in_arke && s.win_e_opens_arke && s.keep_running);
+    assert!(s.open_folders_in_arke && s.keep_running);
+    assert_eq!(s.win_e_opens_arke, cfg!(windows));
     assert!(s.autostart && s.start_menu && s.start_menu_offered);
 }
 
