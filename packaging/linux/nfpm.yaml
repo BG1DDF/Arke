@@ -154,6 +154,17 @@ overrides:
       - gstreamer1-plugins-base
       - gstreamer1-plugins-good
       - gstreamer1-plugin-libav
+      # Fedora's libav plugin leaves out H.264 and AV1. The bad set has the AV1 decoder and the
+      # H.264 parser OpenH264's decoder needs; OpenH264 comes from the fedora-cisco-openh264
+      # repository, enabled by default. Where a name is missing, dnf and zypper go on without.
+      - gstreamer1-plugins-bad-free
+      - gstreamer1-plugin-openh264
+      # The same on openSUSE, whose packages are named without the 1.
+      - gstreamer-plugins-base
+      - gstreamer-plugins-good
+      - gstreamer-plugins-libav
+      - gstreamer-plugins-bad
+      - gstreamer-plugin-openh264
   archlinux:
     depends:
       - glibc

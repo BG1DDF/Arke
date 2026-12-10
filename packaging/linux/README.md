@@ -61,10 +61,13 @@ depend on them.
 Quick Look plays videos in `arke-video-host` (`bin/` beside `arke`), which links GStreamer 1.x
 and nothing else of Arke's needs it. The packages only recommend GStreamer (its base plugins for
 the player, good and libav for the usual formats): without it the host doesn't start, Arke logs
-why once and shows videos' poster frames as before. Fedora's own repositories leave H.264 out
-(RPM Fusion's `gstreamer1-plugin-libav` or the OpenH264 plugin have it); the log names what a
-video lacks. The host also reads videos' details where `ffprobe` isn't installed, and makes
-their thumbnails where the desktop has no video thumbnailer.
+why once and shows videos' poster frames as before. Fedora's libav plugin leaves H.264 and AV1
+out, so the .rpm also recommends `gstreamer1-plugins-bad-free` (AV1, and the H.264 parser) and
+`gstreamer1-plugin-openh264`, from the `fedora-cisco-openh264` repository Fedora enables by
+default (RPM Fusion's `gstreamer1-libav` has H.264 too). It recommends openSUSE's
+`gstreamer-plugins-*` under their own names as well. The log names what a video lacks. The host
+also reads videos' details where `ffprobe` isn't installed, and makes their thumbnails where the
+desktop has no video thumbnailer.
 
 ## Updates
 
