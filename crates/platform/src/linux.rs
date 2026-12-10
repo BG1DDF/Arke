@@ -32,6 +32,7 @@ pub mod open_files;
 pub mod os_release;
 pub mod pdf;
 pub mod recent;
+pub mod secrets;
 pub mod system;
 pub mod templates;
 pub mod terminal;
