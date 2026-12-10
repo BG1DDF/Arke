@@ -397,3 +397,40 @@ fn the_collapsed_sidebar_shows_a_favorites_custom_icon(cx: &mut TestAppContext) 
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+/// Ejecting a USB drive from its card on Home: when the drive is in use the notice says so on
+/// Home itself, which covers the folder's list where notices otherwise show.
+#[gpui::test]
+fn a_failed_eject_from_home_is_said_on_home(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\w", vec![dir("a")]);
+    fs.insert_dir(r"E:\", Vec::new());
+    let shell = Arc::new(FakeShell::default());
+    shell.extra_places.lock().push(Place {
+        label: "USB Drive (E:)".into(),
+        path: PathBuf::from(r"E:\"),
+        kind: PlaceKind::Drive {
+            remote: false,
+            space: Some((1, 2)),
+        },
+    });
+    shell.ejectable.lock().push(PathBuf::from(r"E:\"));
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), r"C:\w");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", |v| {
+        loaded(r"C:\w")(v) && v.places.len() > 1
+    });
+    open_home(cx, false);
+    refresh(cx);
+    side_menus::right_click(cx, "home-card USB Drive (E:)");
+    side_menus::pick(cx, &t!("sidebar.eject"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while cx.debug_bounds("toast-notice-text").is_none() {
+        if Instant::now() >= deadline {
+            let text = view.read_with(cx, |v, _| v.notice.text.clone());
+            panic!("no notice on Home; the pane's notice: {text:?}");
+        }
+        refresh(cx);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

@@ -628,7 +628,7 @@ impl Explorer {
     }
 
     /// The toasts up now, or else a notice that is fading out.
-    pub(super) fn render_toast_stack(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_toast_stack(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.render_toasts(cx)
             .or_else(|| self.render_leaving_notice())
     }
