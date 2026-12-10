@@ -148,3 +148,8 @@ pub(crate) use super::instance::{
     Listener, apply_activation_token, ask, listen, quit_resident_of, resident_exists, send, serve,
 };
 pub(crate) use arke_platform::linux::instance::{process_exe, process_running, wait_for_process};
+
+// What the desktop calls a file type, its icon, and whether a thumbnailer makes its pictures.
+pub(crate) use super::icons::{
+    has_thumbnail_handler, registered_default_icon, registered_type_name,
+};

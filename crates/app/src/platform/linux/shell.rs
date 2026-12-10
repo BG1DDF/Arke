@@ -309,7 +309,7 @@ fn shell_entries(
             file_actions::Entry::Action {
                 label,
                 access,
-                icon: _,
+                icon,
                 launches: started,
             } => {
                 let id = u32::try_from(launches.len()).unwrap_or(u32::MAX);
@@ -323,7 +323,7 @@ fn shell_entries(
                     enabled,
                     checked: false,
                     default: false,
-                    icon: None,
+                    icon: icon.as_deref().and_then(super::icons::action_icon),
                 }
             }
             file_actions::Entry::Submenu { label, children } => ShellMenuEntry::Submenu {
@@ -451,14 +451,17 @@ impl Shell for SystemShell {
         default_entry(path).map(|e| e.name)
     }
 
-    fn type_apps(&self, path: &Path, _icon_px: u32) -> Vec<TypeApp> {
+    fn type_apps(&self, path: &Path, icon_px: u32) -> Vec<TypeApp> {
         let db = MimeDb::system();
         apps::all_for(db, &db.type_of(path))
             .into_iter()
             .map(|entry| TypeApp {
+                icon: entry
+                    .icon
+                    .as_deref()
+                    .and_then(|icon| super::icons::open_with_icon(icon, icon_px)),
                 id: entry.id,
                 name: entry.name,
-                icon: None,
             })
             .collect()
     }
@@ -595,7 +598,20 @@ impl Shell for SystemShell {
     }
 
     fn file_icon(&self, path: &Path, size: u32) -> Option<arke_core::thumbs::Thumbnail> {
-        Unported.file_icon(path, size)
+        super::icons::file_icon(path, size)
+    }
+
+    fn type_icon(&self, ext: &str, px: u32) -> Option<arke_core::thumbs::Thumbnail> {
+        super::icons::type_icon(ext, px)
+    }
+
+    fn icon_resource(
+        &self,
+        path: &Path,
+        index: i32,
+        px: u32,
+    ) -> Option<arke_core::thumbs::Thumbnail> {
+        super::icons::icon_resource(path, index, px)
     }
 
     /// What KDE's service menus, Nemo's actions and GNOME Files' scripts have for the items.

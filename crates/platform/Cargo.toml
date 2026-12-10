@@ -29,6 +29,10 @@ tempfile = { workspace = true, optional = true }
 libc.workspace = true
 # Names and archive entries in the locale's legacy character set (`linux/system.rs`)
 encoding_rs.workspace = true
+# The descriptions of file types in shared-mime-info's XML (`linux/mime.rs`)
+quick-xml.workspace = true
+# SVG icons of the desktop's icon theme (`linux/icons.rs`), with the copy GPUI already draws with
+resvg.workspace = true
 # The session bus: the desktop's settings through the XDG desktop portal (`linux/desktop.rs`)
 zbus.workspace = true
 # HTTP for update checks and WebDAV places (`linux/http.rs`, `linux/dav.rs`)

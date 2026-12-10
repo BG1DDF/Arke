@@ -39,7 +39,7 @@ pub fn fonts() -> Fonts {
 }
 
 /// One text setting, `None` when there is no portal or it doesn't have the key.
-fn read_text(bus: &Connection, namespace: &str, key: &str) -> Option<String> {
+pub(super) fn read_text(bus: &Connection, namespace: &str, key: &str) -> Option<String> {
     let call = |method: &str| {
         bus.call_method(
             Some(PORTAL),

@@ -673,16 +673,19 @@ pub(crate) fn update_jump_list(_pinned: &[PathBuf], _recent: &[PathBuf]) -> Resu
 }
 
 /// The icon the system registered for files of type `ext`: none known here.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/icons.rs`.
 pub(crate) fn registered_default_icon(_ext: &str) -> Option<String> {
     None
 }
 
 /// Whether the system has a thumbnail provider for files of type `ext`: none known here.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/icons.rs`.
 pub(crate) fn has_thumbnail_handler(_ext: &str) -> bool {
     false
 }
 
 /// What the system calls files of type `ext`: none known here, Arke's own names stay.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/icons.rs`.
 pub(crate) fn registered_type_name(_ext: &str) -> Option<String> {
     None
 }

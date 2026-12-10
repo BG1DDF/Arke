@@ -1,11 +1,16 @@
 //! A file's type as a MIME type (`image/png`), as the freedesktop shared-mime-info database
 //! names it: from its name (`globs2`), else a quick look at its first bytes (text or not).
 //! Types also have aliases and parents (`aliases`, `subclasses`), which the apps registered for
-//! a type are looked up through.
+//! a type are looked up through; icon names (`icons`, `generic-icons`), and descriptions in each
+//! language (`<type>.xml`). Which types the installed thumbnailers make pictures of comes from
+//! their `*.thumbnailer` files.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::OnceLock;
+
+use quick_xml::Reader;
+use quick_xml::events::{BytesRef, BytesStart, Event};
 
 /// What isn't recognized and holds bytes that aren't text.
 pub const OCTET_STREAM: &str = "application/octet-stream";
@@ -29,6 +34,10 @@ pub struct MimeDb {
     globs: Vec<Glob>,
     aliases: HashMap<String, String>,
     parents: HashMap<String, Vec<String>>,
+    /// A type's own icon name, where it isn't the type's name (`icons`).
+    icons: HashMap<String, String>,
+    /// The icon of the kind of file a type is (`generic-icons`: `package-x-generic`).
+    generic_icons: HashMap<String, String>,
 }
 
 static SYSTEM: OnceLock<MimeDb> = OnceLock::new();
@@ -42,9 +51,80 @@ impl MimeDb {
             for dir in super::xdg::data_dirs().iter().rev().map(|d| d.join("mime")) {
                 let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
                 db.add(&read("globs2"), &read("aliases"), &read("subclasses"));
+                db.add_icons(&read("icons"), &read("generic-icons"));
             }
             db
         })
+    }
+
+    /// Adds one folder's icon names (`type:icon` lines); read later, so they replace earlier ones.
+    fn add_icons(&mut self, icons: &str, generic_icons: &str) {
+        for (into, text) in [
+            (&mut self.icons, icons),
+            (&mut self.generic_icons, generic_icons),
+        ] {
+            for line in text.lines().filter(|l| !l.starts_with('#')) {
+                if let Some((mime, icon)) = line.trim().split_once(':')
+                    && !icon.is_empty()
+                {
+                    into.insert(mime.to_owned(), icon.to_owned());
+                }
+            }
+        }
+    }
+
+    /// The icon names of type `mime`, best first, as the spec gives them: its own icon, the type
+    /// with `/` as `-` (`image-png`), then the icon of its kind (`generic-icons`, else
+    /// `image-x-generic` from its media type).
+    pub fn icon_names(&self, mime: &str) -> Vec<String> {
+        let mime = self.canonical(mime);
+        let mut names: Vec<String> = Vec::new();
+        let mut add = |name: String| {
+            if !name.is_empty() && !names.contains(&name) {
+                names.push(name);
+            }
+        };
+        if let Some(icon) = self.icons.get(mime) {
+            add(icon.clone());
+        }
+        add(mime.replace('/', "-"));
+        match self.generic_icons.get(mime) {
+            Some(generic) => add(generic.clone()),
+            None => {
+                if let Some((media, _)) = mime.split_once('/') {
+                    add(format!("{media}-x-generic"));
+                }
+            }
+        }
+        names
+    }
+
+    /// Whether an installed thumbnailer (`thumbnailers/*.thumbnailer` in the XDG data folders)
+    /// makes pictures of files of type `mime`. The thumbnailers are read once, on first use:
+    /// not on the UI thread.
+    pub fn has_thumbnailer(&self, mime: &str) -> bool {
+        static TYPES: OnceLock<HashSet<String>> = OnceLock::new();
+        let types = TYPES.get_or_init(|| {
+            let mut types = HashSet::new();
+            let installed = |program: &str| super::apps::find_program(program).is_some();
+            for dir in super::xdg::data_dirs() {
+                let Ok(listing) = std::fs::read_dir(dir.join("thumbnailers")) else {
+                    continue;
+                };
+                for entry in listing.flatten() {
+                    let path = entry.path();
+                    if path.extension().is_none_or(|e| e != "thumbnailer") {
+                        continue;
+                    }
+                    let text = std::fs::read_to_string(&path).unwrap_or_default();
+                    for mime in thumbnailer_types(&text, installed) {
+                        types.insert(self.canonical(&mime).to_owned());
+                    }
+                }
+            }
+            types
+        });
+        types.contains(self.canonical(mime))
     }
 
     /// The system's database if it was read already, else `None`: for the UI thread, which may
@@ -174,6 +254,126 @@ fn pairs(text: &str) -> impl Iterator<Item = (String, String)> + '_ {
     })
 }
 
+/// The types a thumbnailer file makes pictures of (its `MimeType` list); none when its program
+/// isn't installed (`TryExec`, else the program of `Exec`, as `installed` finds it).
+fn thumbnailer_types(text: &str, installed: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut inside = false;
+    let mut fields: Vec<(&str, &str)> = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            inside = line == "[Thumbnailer Entry]";
+        } else if inside && let Some((k, v)) = line.split_once('=') {
+            fields.push((k.trim(), v.trim()));
+        }
+    }
+    let get = |key: &str| fields.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+    let program = get("TryExec").or_else(|| {
+        let exec = get("Exec")?;
+        let first = exec.split_whitespace().next()?;
+        Some(first.trim_matches(|c| c == '"' || c == '\''))
+    });
+    let Some(program) = program.filter(|p| !p.is_empty()) else {
+        return Vec::new();
+    };
+    if !installed(program) {
+        return Vec::new();
+    }
+    get("MimeType").map_or_else(Vec::new, |list| {
+        list.split(';')
+            .map(str::trim)
+            .filter(|t| t.contains('/'))
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
+/// What the database calls type `mime` (`PNG image`) in the language of `ui_locale` (Arke's
+/// locale name, `zh-TW`); `None` when it has no description in that language, so a name Arke
+/// translated itself isn't replaced by an English one (shared-mime-info leaves many types
+/// untranslated: `text/plain` has no Chinese). Reads the type's
+/// own file (`mime/image/png.xml`, which `update-mime-database` writes from the packages' XML)
+/// from the most important XDG data folder that has one. Not on the UI thread.
+pub fn comment(mime: &str, ui_locale: &str) -> Option<String> {
+    let (media, sub) = mime.split_once('/')?;
+    // A type name, not a path.
+    let part = |s: &str| !s.is_empty() && !s.starts_with('.') && !s.contains(['/', '\\']);
+    if !part(media) || !part(sub) {
+        return None;
+    }
+    let languages = super::apps::locale_keys(&ui_locale.replace('-', "_"));
+    super::xdg::data_dirs().iter().find_map(|dir| {
+        let path = dir.join("mime").join(media).join(format!("{sub}.xml"));
+        let xml = std::fs::read_to_string(path).ok()?;
+        comment_in(&xml, &languages)
+    })
+}
+
+/// The `<comment>` of a type's XML in the first of `languages` (`xml:lang`, `zh_TW` or `zh`)
+/// it has. The one without a language is English: taken when English is asked for, or nothing
+/// is.
+fn comment_in(xml: &str, languages: &[String]) -> Option<String> {
+    let mut reader = Reader::from_str(xml);
+    // Inside a comment: its language.
+    let mut current: Option<Option<String>> = None;
+    let mut text = String::new();
+    let mut found: Vec<(Option<String>, String)> = Vec::new();
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) if e.local_name().as_ref() == "comment" => {
+                current = Some(language_of(&e));
+                text.clear();
+            }
+            Ok(Event::Text(t)) if current.is_some() => text.push_str(&t.xml10_content()),
+            Ok(Event::GeneralRef(r)) if current.is_some() => text.extend(ref_char(&r)),
+            Ok(Event::End(e)) if e.local_name().as_ref() == "comment" => {
+                if let Some(language) = current.take() {
+                    let comment = text.trim();
+                    if !comment.is_empty() {
+                        found.push((language, comment.to_owned()));
+                    }
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    languages
+        .iter()
+        .find_map(|l| found.iter().find(|(lang, _)| lang.as_ref() == Some(l)))
+        .or_else(|| {
+            let english = languages.is_empty() || languages.iter().any(|l| l.starts_with("en"));
+            english
+                .then(|| found.iter().find(|(lang, _)| lang.is_none()))
+                .flatten()
+        })
+        .map(|(_, comment)| comment.clone())
+}
+
+/// An element's `xml:lang`.
+fn language_of(e: &BytesStart) -> Option<String> {
+    let mut attrs = e.attributes();
+    attrs.with_checks(false);
+    attrs
+        .flatten()
+        .find(|a| a.key.as_ref() == "xml:lang")
+        .map(|a| a.value.into_owned())
+}
+
+/// The character a reference (`&amp;`, `&#x41;`) stands for; unknown entities are dropped.
+fn ref_char(r: &BytesRef) -> Option<char> {
+    if let Ok(Some(c)) = r.resolve_char_ref() {
+        return Some(c);
+    }
+    match &**r {
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "amp" => Some('&'),
+        "apos" => Some('\''),
+        "quot" => Some('"'),
+        _ => None,
+    }
+}
+
 /// Whether the file's first bytes read as text: UTF-8 without NUL (a character cut at the end
 /// counts).
 fn looks_like_text(path: &Path) -> bool {
@@ -251,7 +451,7 @@ fn class_match(p: &[char], at: usize, c: char) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MimeDb, glob_match};
+    use super::{MimeDb, comment_in, glob_match, thumbnailer_types};
 
     fn db() -> MimeDb {
         let mut db = MimeDb::default();
@@ -334,5 +534,92 @@ mod tests {
         assert!(glob_match("*", ""));
         assert!(glob_match("[x", "[x"));
         assert!(glob_match("*.日本", "ファイル.日本"));
+    }
+
+    #[test]
+    fn types_have_icon_names_best_first() {
+        let mut db = db();
+        db.add_icons(
+            "application/x-old:old-own\n",
+            "# comment\napplication/x-compressed-tar:package-x-generic\n",
+        );
+        // A later folder's generic icon replaces an earlier one.
+        db.add_icons("", "application/x-compressed-tar:archive-generic\n");
+        assert_eq!(
+            db.icon_names("application/x-compressed-tar"),
+            ["application-x-compressed-tar", "archive-generic"]
+        );
+        assert_eq!(
+            db.icon_names("application/x-old"),
+            ["old-own", "application-x-old", "application-x-generic"]
+        );
+        assert_eq!(
+            db.icon_names("image/jpeg"),
+            ["image-jpeg", "image-x-generic"]
+        );
+        // Aliases go by the type they stand for.
+        assert_eq!(
+            db.icon_names("application/x-pdf"),
+            ["application-pdf", "application-x-generic"]
+        );
+    }
+
+    #[test]
+    fn comments_come_in_the_language_asked_only() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<mime-type xmlns="http://www.freedesktop.org/standards/shared-mime-info" type="image/png">
+  <!--Created automatically by update-mime-database. DO NOT EDIT!-->
+  <comment>PNG image</comment>
+  <comment xml:lang="zh_TW">PNG 影像</comment>
+  <comment xml:lang="pt">imagem PNG</comment>
+  <comment xml:lang="fr">image PNG &amp; co</comment>
+  <comment xml:lang="de"></comment>
+  <acronym>PNG</acronym>
+</mime-type>"#;
+        let langs = |list: &[&str]| list.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            comment_in(xml, &langs(&["zh_TW", "zh"])).as_deref(),
+            Some("PNG 影像")
+        );
+        assert_eq!(
+            comment_in(xml, &langs(&["pt_BR", "pt"])).as_deref(),
+            Some("imagem PNG")
+        );
+        assert_eq!(
+            comment_in(xml, &langs(&["fr"])).as_deref(),
+            Some("image PNG & co")
+        );
+        // An empty translation counts as none, and English doesn't stand in for German: Arke's
+        // own name stays.
+        assert_eq!(comment_in(xml, &langs(&["de"])), None);
+        assert_eq!(comment_in(xml, &langs(&["ko"])), None);
+        assert_eq!(
+            comment_in(xml, &langs(&["en_US", "en"])).as_deref(),
+            Some("PNG image")
+        );
+        assert_eq!(comment_in(xml, &[]).as_deref(), Some("PNG image"));
+        assert_eq!(comment_in("<mime-type/>", &[]), None);
+    }
+
+    #[test]
+    fn thumbnailers_count_only_when_installed() {
+        let text = "[Thumbnailer Entry]\n\
+                    TryExec=evince-thumbnailer\n\
+                    Exec=evince-thumbnailer -s %s %u %o\n\
+                    MimeType=application/pdf;image/tiff;\n";
+        assert_eq!(
+            thumbnailer_types(text, |p| p == "evince-thumbnailer"),
+            ["application/pdf", "image/tiff"]
+        );
+        assert!(thumbnailer_types(text, |_| false).is_empty());
+        // Without TryExec, Exec's program.
+        let exec = "[Thumbnailer Entry]\nExec=\"/opt/t/thumb\" %i %o\nMimeType=font/ttf\n";
+        assert_eq!(
+            thumbnailer_types(exec, |p| p == "/opt/t/thumb"),
+            ["font/ttf"]
+        );
+        // Another group's keys don't count.
+        let other = "[Other]\nExec=x\nMimeType=a/b\n";
+        assert!(thumbnailer_types(other, |_| true).is_empty());
     }
 }
