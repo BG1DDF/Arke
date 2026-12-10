@@ -14,11 +14,16 @@
 //!   never followed.
 //! - Nothing is written over but a file the user chose to replace ([`SettledOp::may_write`]); a
 //!   name taken meanwhile is refused and reported.
+//! - What is inside a folder is read and deleted through the folder, open, never by its path
+//!   again ([`Src`], [`Run::remove_in`]), and no link is followed: a folder swapped for a link
+//!   while the operation runs can't send a read or a delete somewhere else. That matters most
+//!   where the operation runs as administrator (`admin.rs`), in folders others can write to.
 
-use std::ffi::{CString, OsStr, OsString};
+use std::collections::HashSet;
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, File, FileTimes, Metadata};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -241,9 +246,9 @@ struct Run<'a> {
     in_bytes: bool,
     /// The block reads and writes go through, made the first time one is needed.
     buffer: Vec<u8>,
-    /// While a move to another file system copies: each item copied whole, files before the
-    /// folder they are in, to delete once the copy is over.
-    copied: Option<Vec<(PathBuf, bool)>>,
+    /// While a move to another file system copies: each item copied whole (and each folder
+    /// copied), to delete once the copy is over.
+    copied: Option<HashSet<Ident>>,
     failed: Vec<ItemFailure>,
     /// The item a permanent delete was in the middle of when it was cancelled.
     partial: Option<String>,
@@ -384,7 +389,7 @@ impl<'a> Run<'a> {
         let done = if is_move {
             self.move_item(source, &meta, &target, replace)
         } else {
-            self.copy_top(source, &meta, &target, replace)
+            self.copy_top(Src::top(source), &meta, &target, replace)
         };
         match done {
             Ok(whole) => {
@@ -432,31 +437,49 @@ impl<'a> Run<'a> {
         target: &Path,
         replace: bool,
     ) -> Result<bool, Fault> {
-        self.copied = Some(Vec::new());
-        let result = self.copy_top(source, meta, target, replace);
+        self.copied = Some(HashSet::new());
+        let result = self.copy_top(Src::top(source), meta, target, replace);
         let copied = self.copied.take().unwrap_or_default();
         let whole = result?;
-        // Only what was copied: anything put in the source meanwhile stays, with its folder.
-        for (path, is_dir) in copied {
-            if is_dir {
-                let _ = fs::remove_dir(&path);
-            } else if let Err(error) = fs::remove_file(&path) {
-                self.record(&path, &path, &error);
-            }
-        }
+        self.remove_copied(source, meta, &copied);
         Ok(whole && fs::symlink_metadata(source).is_err())
     }
 
-    /// Copies `source` to `target` as one item of the operation: when cancelled, what was made of
+    /// Deletes in the source of a move to another file system what was copied whole (`copied`):
+    /// anything put there meanwhile, or changed since it was copied, stays, with the folders it
+    /// is in. Errors deleting a file are recorded; a folder that keeps something stays quietly.
+    fn remove_copied(&mut self, source: &Path, meta: &Metadata, copied: &HashSet<Ident>) {
+        if !meta.is_dir() {
+            let same = fs::symlink_metadata(source).is_ok_and(|now| ident(&now) == ident(meta));
+            if same
+                && copied.contains(&ident(meta))
+                && let Err(error) = fs::remove_file(source)
+            {
+                self.record(source, source, &error);
+            }
+            return;
+        }
+        let Ok(dir) = open_dir(Src::top(source), meta) else {
+            return;
+        };
+        // Not cancelled: with `only`, it runs to the end.
+        let _ = self.remove_in(&dir, source, Some(copied));
+        drop(dir);
+        if copied.contains(&ident(meta)) {
+            let _ = fs::remove_dir(source);
+        }
+    }
+
+    /// Copies `src` to `target` as one item of the operation: when cancelled, what was made of
     /// it is removed again.
     fn copy_top(
         &mut self,
-        source: &Path,
+        src: Src<'_>,
         meta: &Metadata,
         target: &Path,
         replace: bool,
     ) -> Result<bool, Fault> {
-        let result = self.copy_any(source, meta, target, replace);
+        let result = self.copy_any(src, meta, target, replace);
         // A folder is only cancelled once it was made here (`copy_folder`), so it is ours.
         if matches!(result, Err(Fault::Cancelled)) && meta.is_dir() {
             let _ = fs::remove_dir_all(target);
@@ -464,24 +487,24 @@ impl<'a> Run<'a> {
         result
     }
 
-    /// Copies `source` (`meta`, not followed) to `target`, which nothing may have unless
-    /// `replace`: a link as a link, a folder with everything in it. What fails inside a folder is
-    /// recorded and the rest goes on: returns whether all of it was copied.
+    /// Copies `src` (`meta`, not followed) to `target`, which nothing may have unless `replace`:
+    /// a link as a link, a folder with everything in it. What fails inside a folder is recorded
+    /// and the rest goes on: returns whether all of it was copied.
     fn copy_any(
         &mut self,
-        source: &Path,
+        src: Src<'_>,
         meta: &Metadata,
         target: &Path,
         replace: bool,
     ) -> Result<bool, Fault> {
         let kind = meta.file_type();
         if kind.is_dir() {
-            return self.copy_folder(source, meta, target);
+            return self.copy_folder(src, meta, target);
         }
         if kind.is_symlink() {
-            copy_link(source, target, replace)?;
+            copy_link(src, target, replace)?;
         } else if kind.is_file() {
-            self.copy_file(source, meta, target, replace)?;
+            self.copy_file(src, meta, target, replace)?;
             self.progress.bytes.fetch_add(meta.len(), Ordering::Relaxed);
         } else {
             // A pipe, socket or device: nothing a copy can carry.
@@ -489,42 +512,34 @@ impl<'a> Run<'a> {
         }
         self.file_done();
         if let Some(copied) = &mut self.copied {
-            copied.push((source.to_path_buf(), false));
+            copied.insert(ident(meta));
         }
         Ok(true)
     }
 
-    /// Makes the folder `target` and copies what is in `source` into it, then gives it the
-    /// source's permissions and times.
-    fn copy_folder(
-        &mut self,
-        source: &Path,
-        meta: &Metadata,
-        target: &Path,
-    ) -> Result<bool, Fault> {
+    /// Makes the folder `target` and copies what is in `src` into it, read through the folder
+    /// open, then gives it the source's permissions and times.
+    fn copy_folder(&mut self, src: Src<'_>, meta: &Metadata, target: &Path) -> Result<bool, Fault> {
+        let source = src.path;
         // Private until its contents are in: its own permissions may not let them be written.
         fs::DirBuilder::new().mode(0o700).create(target)?;
         let mut whole = true;
-        match fs::read_dir(source) {
+        match open_dir(src, meta).and_then(|dir| names_in(&dir).map(|names| (dir, names))) {
             Err(error) => {
                 self.record(source, target, &error);
                 whole = false;
             }
-            Ok(entries) => {
-                for entry in entries {
+            Ok((dir, names)) => {
+                for name in names {
                     self.check()?;
-                    let entry = match entry {
-                        Ok(entry) => entry,
-                        Err(error) => {
-                            self.record(source, target, &error);
-                            whole = false;
-                            continue;
-                        }
+                    let from = source.join(&name);
+                    let to = target.join(&name);
+                    let child = Src {
+                        path: &from,
+                        at: Some((&dir, &name)),
                     };
-                    let from = entry.path();
-                    let to = target.join(entry.file_name());
-                    let copied = match fs::symlink_metadata(&from) {
-                        Ok(child) => self.copy_any(&from, &child, &to, false),
+                    let copied = match child.metadata() {
+                        Ok(child_meta) => self.copy_any(child, &child_meta, &to, false),
                         Err(error) => Err(error.into()),
                     };
                     match copied {
@@ -538,27 +553,36 @@ impl<'a> Run<'a> {
                 }
             }
         }
-        match File::open(target) {
+        match fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(target)
+        {
             Ok(folder) => keep_attributes(&folder, meta, 0o1777),
             Err(error) => log::debug!("{} can't be opened: {error}", target.display()),
         }
         self.file_done();
         if let Some(copied) = &mut self.copied {
-            copied.push((source.to_path_buf(), true));
+            copied.insert(ident(meta));
         }
         Ok(whole)
     }
 
-    /// Copies the file `source` to `target` through a temporary file in `target`'s folder, named
-    /// `target` once complete; it is removed again when the copy fails or is cancelled.
+    /// Copies the file `src` to `target` through a temporary file in `target`'s folder, named
+    /// `target` once complete; it is removed again when the copy fails or is cancelled. Only a
+    /// file is read: what has its name now may be a link or a pipe, which is refused.
     fn copy_file(
         &mut self,
-        source: &Path,
+        src: Src<'_>,
         meta: &Metadata,
         target: &Path,
         replace: bool,
     ) -> Result<(), Fault> {
-        let from = File::open(source)?;
+        // Not blocking: a pipe put in its place is refused below, not waited on.
+        let from = src.open(libc::O_RDONLY | libc::O_NONBLOCK)?;
+        if !from.metadata()?.is_file() {
+            return Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP).into());
+        }
         let folder = target.parent().unwrap_or_else(|| Path::new("/"));
         let (temp, mut to) = temp_file(folder)?;
         let written = self.copy_contents(&from, &mut to, meta.len());
@@ -641,61 +665,103 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Deletes `path` for good, a folder with everything in it. What can't be deleted is
-    /// recorded and the rest goes on.
+    /// Deletes `path` for good, a folder with everything in it (read and deleted through the
+    /// folder, open, [`Run::remove_in`]). What can't be deleted is recorded and the rest goes on.
     fn purge(&mut self, path: &Path) -> Result<(), Cancelled> {
-        let is_dir = match fs::symlink_metadata(path) {
-            Ok(meta) => meta.is_dir(),
+        let meta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
             Err(error) => {
                 self.record(path, path, &error);
                 return Ok(());
             }
         };
-        if !is_dir {
+        if !meta.is_dir() {
             if let Err(error) = fs::remove_file(path) {
                 self.record(path, path, &error);
             }
             return Ok(());
         }
-        let purged = self.purge_folder(path);
+        let dir = match open_dir(Src::top(path), &meta) {
+            Ok(dir) => dir,
+            Err(error) => {
+                self.record(path, path, &error);
+                return Ok(());
+            }
+        };
+        let purged = self.remove_in(&dir, path, None);
+        drop(dir);
         if purged.is_err() {
             self.partial = Some(path.file_name().map_or_else(
                 || path.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
             ));
+            return purged;
         }
-        purged
-    }
-
-    fn purge_folder(&mut self, folder: &Path) -> Result<(), Cancelled> {
-        match fs::read_dir(folder) {
-            Err(error) => self.record(folder, folder, &error),
-            Ok(entries) => {
-                for entry in entries {
-                    if self.cancelled() {
-                        return Err(Cancelled);
-                    }
-                    let entry = match entry {
-                        Ok(entry) => entry,
-                        Err(error) => {
-                            self.record(folder, folder, &error);
-                            continue;
-                        }
-                    };
-                    let path = entry.path();
-                    // The entry's own type: a link to a folder is a link, deleted as one.
-                    if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                        self.purge_folder(&path)?;
-                    } else if let Err(error) = fs::remove_file(&path) {
-                        self.record(&path, &path, &error);
-                    }
-                }
-            }
-        }
-        if let Err(error) = fs::remove_dir(folder) {
+        if let Err(error) = fs::remove_dir(path) {
             // What is still in it failed on its own and was recorded.
             if error.raw_os_error() != Some(libc::ENOTEMPTY) {
+                self.record(path, path, &error);
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes what is in the folder open as `dir` (at `folder`), deepest first: everything, or
+    /// with `only` just the items it holds (what a move copied whole). Each item is found, looked
+    /// at and deleted through the folder it is in, and a folder is opened as the one looked at:
+    /// nothing is reached through a link, even one put in an item's place meanwhile. Errors are
+    /// recorded, and the rest goes on; with `only`, a folder that keeps anything stays quietly.
+    /// Stops when cancelled, but not with `only`.
+    fn remove_in(
+        &mut self,
+        dir: &File,
+        folder: &Path,
+        only: Option<&HashSet<Ident>>,
+    ) -> Result<(), Cancelled> {
+        let names = match names_in(dir) {
+            Ok(names) => names,
+            Err(error) => {
                 self.record(folder, folder, &error);
+                return Ok(());
+            }
+        };
+        for name in names {
+            if only.is_none() && self.cancelled() {
+                return Err(Cancelled);
+            }
+            let path = folder.join(&name);
+            let item = Src {
+                path: &path,
+                at: Some((dir, &name)),
+            };
+            let meta = match item.metadata() {
+                Ok(meta) => meta,
+                Err(error) => {
+                    self.record(&path, &path, &error);
+                    continue;
+                }
+            };
+            let wanted = only.is_none_or(|copied| copied.contains(&ident(&meta)));
+            if !meta.is_dir() {
+                if wanted && let Err(error) = unlink_at(dir, &name, 0) {
+                    self.record(&path, &path, &error);
+                }
+                continue;
+            }
+            match open_dir(item, &meta) {
+                Ok(sub) => self.remove_in(&sub, &path, only)?,
+                Err(error) => {
+                    self.record(&path, &path, &error);
+                    continue;
+                }
+            }
+            if wanted
+                && let Err(error) = unlink_at(dir, &name, libc::AT_REMOVEDIR)
+                && only.is_none()
+                // What is still in it failed on its own and was recorded.
+                && error.raw_os_error() != Some(libc::ENOTEMPTY)
+            {
+                self.record(&path, &path, &error);
             }
         }
         Ok(())
@@ -965,6 +1031,191 @@ fn c_path(path: &Path) -> io::Result<CString> {
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
 }
 
+/// An item to read: one handed to the operation, by its path; or one inside a folder being
+/// copied or deleted, through that folder, open, and its name there. Never through a link: a
+/// link is the item itself.
+#[derive(Clone, Copy)]
+struct Src<'a> {
+    /// Its path, for what is reported.
+    path: &'a Path,
+    /// The folder it was listed in, open, and its name there.
+    at: Option<(&'a File, &'a OsStr)>,
+}
+
+impl<'a> Src<'a> {
+    /// An item handed to the operation.
+    const fn top(path: &'a Path) -> Self {
+        Self { path, at: None }
+    }
+
+    /// Opens the item itself with `flags` (`O_RDONLY`, `O_PATH`, ...), never what a link points
+    /// to.
+    fn open(self, flags: i32) -> io::Result<File> {
+        match self.at {
+            Some((dir, name)) => open_at(dir, name, flags),
+            None => fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(flags | libc::O_NOFOLLOW)
+                .open(self.path),
+        }
+    }
+
+    /// What the item is (a link as a link).
+    fn metadata(self) -> io::Result<Metadata> {
+        match self.at {
+            Some(_) => self.open(libc::O_PATH)?.metadata(),
+            None => fs::symlink_metadata(self.path),
+        }
+    }
+
+    /// Where the item, a link, points, as written.
+    fn read_link(self) -> io::Result<PathBuf> {
+        match self.at {
+            Some((dir, name)) => read_link_at(dir, name),
+            None => fs::read_link(self.path),
+        }
+    }
+}
+
+/// Which item a [`Metadata`] is of, to know it again: its file system and inode, and for anything
+/// but a folder its size and when it was last written, so another item that got the same inode
+/// meanwhile isn't taken for it.
+type Ident = (u64, u64, u64, i64, i64);
+
+fn ident(meta: &Metadata) -> Ident {
+    if meta.is_dir() {
+        (meta.dev(), meta.ino(), 0, 0, 0)
+    } else {
+        (
+            meta.dev(),
+            meta.ino(),
+            meta.size(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+        )
+    }
+}
+
+/// Opens `src`, a folder, to read what is in it: refused (`EAGAIN`) when its name is no longer
+/// the folder `meta` is of (a link or another folder put in its place).
+fn open_dir(src: Src<'_>, meta: &Metadata) -> io::Result<File> {
+    let dir = src.open(libc::O_RDONLY | libc::O_DIRECTORY)?;
+    let now = dir.metadata()?;
+    if now.dev() == meta.dev() && now.ino() == meta.ino() {
+        Ok(dir)
+    } else {
+        Err(io::Error::from_raw_os_error(libc::EAGAIN))
+    }
+}
+
+/// A name in a folder for the C library.
+fn c_name(name: &OsStr) -> io::Result<CString> {
+    CString::new(name.as_bytes()).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
+}
+
+/// Opens `name` in the folder open as `dir` with `flags`, never following a link.
+fn open_at(dir: &File, name: &OsStr, flags: i32) -> io::Result<File> {
+    let name = c_name(name)?;
+    // SAFETY: `dir` is open for the call and `name` is NUL-terminated; nothing is created, so
+    // no mode is passed.
+    let fd = unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` was just opened and nothing else owns it.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// Removes `name` from the folder open as `dir`: a file or link, or with `AT_REMOVEDIR` an empty
+/// folder. A link is removed, never what it points to.
+fn unlink_at(dir: &File, name: &OsStr, flags: i32) -> io::Result<()> {
+    let name = c_name(name)?;
+    // SAFETY: `dir` is open for the call and `name` is NUL-terminated.
+    let removed = unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) };
+    if removed == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Where the link `name` in the folder open as `dir` points, as written.
+fn read_link_at(dir: &File, name: &OsStr) -> io::Result<PathBuf> {
+    let name = c_name(name)?;
+    let mut buffer = vec![0u8; libc::PATH_MAX as usize + 1];
+    // SAFETY: `dir` is open, `name` NUL-terminated and `buffer` writable for its whole length
+    // through the call.
+    let n = unsafe {
+        libc::readlinkat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+        )
+    };
+    let Ok(n) = usize::try_from(n) else {
+        return Err(io::Error::last_os_error());
+    };
+    if n >= buffer.len() {
+        return Err(io::Error::from_raw_os_error(libc::ENAMETOOLONG));
+    }
+    buffer.truncate(n);
+    Ok(PathBuf::from(OsString::from_vec(buffer)))
+}
+
+/// The names in the folder open as `dir`, without `.` and `..`.
+fn names_in(dir: &File) -> io::Result<Vec<OsString>> {
+    // SAFETY: `dir` is open for the call; the copy is a new descriptor of our own.
+    let fd = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is open and ours; once this succeeds the stream owns it.
+    let stream = unsafe { libc::fdopendir(fd) };
+    if stream.is_null() {
+        let error = io::Error::last_os_error();
+        // SAFETY: `fdopendir` failed, so `fd` is still ours to close.
+        unsafe { libc::close(fd) };
+        return Err(error);
+    }
+    // SAFETY: the stream is open. The copy shares its place in the folder with `dir`, so it
+    // starts over.
+    unsafe { libc::rewinddir(stream) };
+    let mut names = Vec::new();
+    let read = loop {
+        // SAFETY: only gives the address of this thread's `errno`.
+        let errno = unsafe { libc::__errno_location() };
+        // SAFETY: that address is valid for this thread. Cleared, so the end of the folder (a
+        // null entry, `errno` untouched) can be told from a failure.
+        unsafe { *errno = 0 };
+        // SAFETY: the stream is open; the entry stays valid until the next call on it.
+        let entry = unsafe { libc::readdir(stream) };
+        if entry.is_null() {
+            let error = io::Error::last_os_error();
+            break match error.raw_os_error() {
+                Some(0) => Ok(()),
+                _ => Err(error),
+            };
+        }
+        // SAFETY: `entry` is not null and valid until the next `readdir`.
+        let d_name = unsafe { &(*entry).d_name };
+        // SAFETY: `d_name` is NUL-terminated inside the entry.
+        let name = unsafe { CStr::from_ptr(d_name.as_ptr()) }.to_bytes();
+        if name != b"." && name != b".." {
+            names.push(OsString::from_vec(name.to_vec()));
+        }
+    };
+    // SAFETY: the stream is open and not used after this; it closes its descriptor.
+    unsafe { libc::closedir(stream) };
+    read.map(|()| names)
+}
+
 /// Renames `from` to `to`, refused (`EEXIST`) when `to` is taken unless `replace`, which
 /// swaps it in in one step. Where the file system can't refuse by itself, `to` is looked at
 /// just before.
@@ -1025,9 +1276,9 @@ fn temp_file(folder: &Path) -> io::Result<(PathBuf, File)> {
     }
 }
 
-/// Copies the link `source` (what it points to, as written) to `target`.
-fn copy_link(source: &Path, target: &Path, replace: bool) -> io::Result<()> {
-    let points = fs::read_link(source)?;
+/// Copies the link `src` (what it points to, as written) to `target`.
+fn copy_link(src: Src<'_>, target: &Path, replace: bool) -> io::Result<()> {
+    let points = src.read_link()?;
     if !replace {
         return std::os::unix::fs::symlink(&points, target);
     }
@@ -1467,10 +1718,10 @@ mod tests {
         let mut run = Run::new(&progress, &words);
         let file = dir.join("a.txt");
         let meta = fs::symlink_metadata(&file).unwrap();
-        let copied = run.copy_top(&file, &meta, &dest.join("a.txt"), false);
+        let copied = run.copy_top(Src::top(&file), &meta, &dest.join("a.txt"), false);
         assert!(matches!(copied, Err(Fault::Cancelled)));
         let meta = fs::symlink_metadata(&dir).unwrap();
-        let copied = run.copy_top(&dir, &meta, &dest.join("dir"), false);
+        let copied = run.copy_top(Src::top(&dir), &meta, &dest.join("dir"), false);
         assert!(matches!(copied, Err(Fault::Cancelled)));
         assert!(names(&dest).is_empty(), "no half file, no half folder");
 
@@ -1616,6 +1867,100 @@ mod tests {
         assert!(!dir.exists());
         assert_eq!(undo, None);
         assert_eq!(progress.done.load(Ordering::Relaxed), 2);
+    }
+
+    /// A folder, as looked at before, is only opened while its name is still that folder: a link
+    /// or another folder put in its place meanwhile is refused, so nothing is read or deleted
+    /// through it.
+    #[test]
+    fn a_folder_swapped_for_a_link_is_not_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(elsewhere.join("keep.txt"), b"keep").unwrap();
+        let dir = tmp.path().join("dir");
+        fs::create_dir(&dir).unwrap();
+        let seen = fs::symlink_metadata(&dir).unwrap();
+        assert!(open_dir(Src::top(&dir), &seen).is_ok());
+
+        fs::remove_dir(&dir).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
+        assert!(open_dir(Src::top(&dir), &seen).is_err(), "a link");
+        fs::remove_file(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
+        let other = open_dir(Src::top(&dir), &seen).map(drop).unwrap_err();
+        assert_eq!(other.raw_os_error(), Some(libc::EAGAIN), "another folder");
+
+        // A delete of a folder holding a link to another deletes the link only.
+        std::os::unix::fs::symlink(&elsewhere, dir.join("link")).unwrap();
+        let delete = FileOp::Delete {
+            paths: vec![dir.clone()],
+            recycle: false,
+        };
+        let (result, _) = run(&delete, &progress(), &no_bin(), &words());
+        assert!(matches!(result, Ok(OpOutcome::Done)), "{result:?}");
+        assert!(!dir.exists());
+        assert_eq!(fs::read(elsewhere.join("keep.txt")).unwrap(), b"keep");
+    }
+
+    /// A file is only read while its name is still a file: a link put in its place is not
+    /// followed, and a pipe is refused without waiting for anyone to write to it.
+    #[test]
+    fn a_file_swapped_for_a_link_or_a_pipe_is_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let secret = tmp.path().join("secret");
+        fs::write(&secret, b"secret").unwrap();
+        let file = tmp.path().join("a.txt");
+        fs::write(&file, b"a").unwrap();
+        let seen = fs::symlink_metadata(&file).unwrap();
+        let dest = tmp.path().join("dest");
+        fs::create_dir(&dest).unwrap();
+        let progress = progress();
+        let words = words();
+        let mut run = Run::new(&progress, &words);
+
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&secret, &file).unwrap();
+        let copied = run.copy_top(Src::top(&file), &seen, &dest.join("a.txt"), false);
+        assert!(matches!(copied, Err(Fault::Io(_))), "{copied:?}");
+
+        fs::remove_file(&file).unwrap();
+        let c_file = c_path(&file).unwrap();
+        // SAFETY: a NUL-terminated path that lives through the call.
+        assert_eq!(unsafe { libc::mkfifo(c_file.as_ptr(), 0o600) }, 0);
+        let copied = run.copy_top(Src::top(&file), &seen, &dest.join("a.txt"), false);
+        assert!(matches!(copied, Err(Fault::Io(_))), "{copied:?}");
+        assert!(
+            names(&dest).is_empty(),
+            "nothing copied, no temporary file left"
+        );
+    }
+
+    /// After a move to another file system, only what was copied is deleted from the source:
+    /// something that wasn't (put there meanwhile) stays, with its folder.
+    #[test]
+    fn a_move_deletes_only_what_it_copied() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, _) = tree(tmp.path());
+        let meta = fs::symlink_metadata(&dir).unwrap();
+        let progress = progress();
+        let words = words();
+        let mut run = Run::new(&progress, &words);
+        let mut copied = HashSet::new();
+        for path in [
+            dir.clone(),
+            dir.join("a.txt"),
+            dir.join("link"),
+            dir.join("empty"),
+            dir.join("sub"),
+        ] {
+            copied.insert(ident(&fs::symlink_metadata(path).unwrap()));
+        }
+        // `sub/big.bin` came in after the copy.
+        run.remove_copied(&dir, &meta, &copied);
+        assert_eq!(names(&dir), ["sub"]);
+        assert_eq!(names(&dir.join("sub")), ["big.bin"]);
+        assert!(run.failed.is_empty(), "{:?}", run.failed);
     }
 
     #[test]
