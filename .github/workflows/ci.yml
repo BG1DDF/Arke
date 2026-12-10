@@ -160,6 +160,15 @@ jobs:
         env:
           ARKE_UNPORTED: "1"
         run: cargo check --locked -p arke-app
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-nextest
+      # Tests written around Windows (drive letters, UNC paths, the registry) are ignored here
+      # with the reason; the rest of these suites must pass on Linux too.
+      - name: test
+        run: >
+          cargo nextest run --locked --profile ci -p arke-core -p arke-formats
+          -p arke-platform
 
   # The `#[ignore]` tests don't run in `test`. These do: the fast Recycle Bin writes the
   # undocumented `$I` records itself, so a Windows update that changes them must turn this red.
