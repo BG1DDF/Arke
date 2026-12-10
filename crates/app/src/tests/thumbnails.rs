@@ -1193,3 +1193,50 @@ fn a_changed_folder_gets_its_picture(cx: &mut TestAppContext) {
     });
     assert_eq!(picture_reads("C:\\change324").len(), 2, "read again once");
 }
+
+/// On a disk that seeks, a photo's EXIF preview stands in for its bigger thumbnail and is drawn at
+/// the thumbnail's size however small it is; once the photo is read its thumbnail takes the
+/// preview's place and the preview goes. A preview made after its photo came isn't kept.
+#[gpui::test]
+fn a_photos_preview_stands_in_until_the_photo_is_read(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\hdd", vec![]);
+    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\hdd");
+    wait_until(cx, &view, "load", loaded(r"C:\hdd"));
+    let photo = MediaKey::sized(
+        Path::new(r"C:\hdd"),
+        &file("IMG_0001.JPG", 7_000_000),
+        Some(384),
+    )
+    .expect("a thumbnail");
+    let preview = photo.preview().expect("bigger than its preview");
+    let picture = |width: u32, height: u32| arke_core::thumbs::Thumbnail {
+        width,
+        height,
+        rgba: vec![200; width as usize * height as usize * 4],
+    };
+    let media = view.read_with(cx, |v, _| v.media.clone());
+    media.update(cx, |m, cx| {
+        assert!(m.get_or_nearby(&photo).is_none(), "nothing yet");
+        m.deliver(preview.clone(), Some(picture(160, 120)), cx);
+        let stand_in = m.get_or_nearby(&photo).expect("the preview stands in");
+        assert_eq!(stand_in.size(0).width.0, 160, "at its own size");
+        assert!(
+            crate::media::is_preview(&stand_in),
+            "drawn filling the tile"
+        );
+
+        m.deliver(photo.clone(), Some(picture(384, 288)), cx);
+        let sharp = m.get_or_nearby(&photo).expect("the photo's thumbnail");
+        assert_eq!(sharp.size(0).width.0, 384);
+        assert!(!crate::media::is_preview(&sharp));
+        assert!(m.get(&preview).is_none(), "the preview went");
+        assert!(
+            !crate::media::is_preview(&stand_in),
+            "and is no preview anymore"
+        );
+
+        m.deliver(preview.clone(), Some(picture(160, 120)), cx);
+        assert!(m.get(&preview).is_none(), "late: not kept");
+    });
+}

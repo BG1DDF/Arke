@@ -23,6 +23,10 @@
 //!   first 128 KB alone (`arke_core::thumbs::picture_thumbnail`). On a spinning disk the thumbnail
 //!   and folder picture threads read one file at a time ([`DiskTurns`]), still decoding side by
 //!   side.
+//! - There a JPEG whose thumbnail is bigger than its EXIF preview (extra large icons and up, the
+//!   photo wall) first shows that preview, drawn at the thumbnail's size, from a read of its head;
+//!   every photo wanted gets its preview before any is read whole ([`MediaKind::Preview`]). A
+//!   solid-state disk reads the photos at once instead.
 //! - The visible tab calls [`MediaStore::want`] every frame with visible items first; requests
 //!   scrolled away are dropped before work starts (`arke_core::loader`).
 //! - Decoded images have a small budget: least recently used ones are freed and removed from the GPU
@@ -48,10 +52,12 @@ use arke_core::filetype::{
 use arke_core::loader::Loader;
 use arke_core::thumb_cache::{ThumbCache, ThumbKey};
 use arke_core::thumbs::{
-    SOURCE_SIZES, THUMBNAIL_SIZE, Thumbnail, decode_thumbnail, picture_thumbnail,
+    PICTURE_HEAD, SOURCE_SIZES, THUMBNAIL_SIZE, Thumbnail, decode_thumbnail, exif_preview_unscaled,
+    picture_thumbnail,
 };
 use gpui::{
-    App, AppContext, Context, Entity, EntityId, Global, RenderImage, Subscription, Task, WindowId,
+    App, AppContext, Context, Entity, EntityId, Global, ImageId, RenderImage, Subscription, Task,
+    WindowId,
 };
 use parking_lot::Mutex;
 
@@ -114,6 +120,11 @@ pub(crate) enum MediaKind {
     FolderPictures,
     /// The small picture a phone has of one of its photos or videos (#1009).
     Device,
+    /// The preview a JPEG's EXIF block carries, at its own size (about 160 px), standing in for
+    /// the photo's thumbnail (`px`, bigger than it) while the photo is read whole on a disk that
+    /// seeks ([`MediaKey::preview`]). Made on the thumbnail threads from the file's first bytes,
+    /// never kept in the thumbnail cache, and dropped once the thumbnail is in.
+    Preview,
 }
 
 impl MediaKind {
@@ -121,9 +132,31 @@ impl MediaKind {
     pub(crate) const fn is_picture(self) -> bool {
         matches!(
             self,
-            Self::Thumbnail | Self::Video | Self::Pdf | Self::FolderPictures | Self::Device
+            Self::Thumbnail
+                | Self::Video
+                | Self::Pdf
+                | Self::FolderPictures
+                | Self::Device
+                | Self::Preview
         )
     }
+}
+
+/// The largest thumbnail a photo's EXIF preview covers: phones and cameras make it about 160 px,
+/// so a bigger thumbnail is made from the photo itself, read whole ([`picture_thumbnail`]).
+const PREVIEW_COVERS: u32 = 128;
+
+/// The images of the [`MediaKind::Preview`]s decoded now, by id: what views draw filling the tile
+/// however small it is ([`is_preview`]). Empty but on a disk that seeks.
+static PREVIEW_IMAGES: LazyLock<Mutex<HashSet<ImageId>>> = LazyLock::new(Mutex::default);
+
+/// Whether `image` is a photo's EXIF preview standing in for its thumbnail ([`MediaKind::Preview`]).
+/// It is smaller than the tile, sometimes as small as a program's icon, which a view draws at the
+/// icon's size; a preview is drawn at the thumbnail's, like the picture that replaces it. Asked per
+/// tile drawn: a lock of a set that is nearly always empty.
+pub(crate) fn is_preview(image: &RenderImage) -> bool {
+    let previews = PREVIEW_IMAGES.lock();
+    !previews.is_empty() && previews.contains(&image.id)
 }
 
 /// File path plus mtime and size: an edited file gets a new key and never a stale thumbnail.
@@ -504,6 +537,37 @@ impl MediaKey {
         self
     }
 
+    /// For a JPEG's thumbnail bigger than its EXIF preview can be ([`PREVIEW_COVERS`]): the key of
+    /// that preview, which stands in for it while the photo is read whole ([`MediaKind::Preview`]).
+    /// `None` for anything else, a file small enough to be read whole at once included.
+    pub(crate) fn preview(&self) -> Option<Self> {
+        let jpeg = self
+            .path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                ["jpg", "jpeg", "jfif"]
+                    .iter()
+                    .any(|jpeg| ext.eq_ignore_ascii_case(jpeg))
+            });
+        (self.kind == MediaKind::Thumbnail
+            && self.px > PREVIEW_COVERS
+            && self.size > PICTURE_HEAD
+            && jpeg)
+            .then(|| Self {
+                kind: MediaKind::Preview,
+                ..self.clone()
+            })
+    }
+
+    /// The thumbnail a [`MediaKind::Preview`] key stands in for.
+    fn photo(&self) -> Self {
+        Self {
+            kind: MediaKind::Thumbnail,
+            ..self.clone()
+        }
+    }
+
     /// The extension of a [`Self::type_icon`] key.
     fn type_icon_extension(&self) -> Option<&str> {
         self.path.to_str()?.strip_prefix(TYPE_ICON_PREFIX)
@@ -557,14 +621,8 @@ pub(crate) struct MediaStore {
     /// Whether each volume (by [`MediaStore::volume_of`]'s root) is a local disk.
     local_disk: HashMap<PathBuf, bool>,
     local_pending: HashSet<PathBuf>,
-    /// Reads for thumbnails and folder pictures take turns on a spinning disk, per volume.
-    #[cfg_attr(
-        windows,
-        expect(
-            dead_code,
-            reason = "kept for unix's new mount points; the loaders hold theirs"
-        )
-    )]
+    /// Reads for thumbnails and folder pictures take turns on a spinning disk, per volume; there
+    /// photos' EXIF previews stand in first ([`MediaKind::Preview`]).
     turns: Arc<DiskTurns>,
     /// Unix: the mount points, the volumes thumbnails go by; `None` until they are first read
     /// (in the background), the old list kept while they are read again.
@@ -716,6 +774,36 @@ fn folder_pictures(
         photos.extend(photo);
     }
     arke_core::folder_pictures::compose(&photos, px)
+}
+
+/// Loads what stands in for the thumbnail of the photo `preview` (a [`MediaKind::Preview`] key)
+/// while it is read whole, and sends it: the thumbnail itself when it was made before (sent as the
+/// photo's; then there is no preview), else the preview the photo's EXIF block carries, at its own
+/// size, from a read of the file's first bytes in its disk's turn. Nothing is stored in the
+/// thumbnail cache: the photo's thumbnail is, once it is read. The full read later finds the head
+/// in the page cache. Background thread.
+fn load_preview(
+    fs: &dyn arke_core::Fs,
+    turns: &DiskTurns,
+    preview: &MediaKey,
+    tx: &flume::Sender<MediaEvent>,
+) {
+    let photo = preview.photo();
+    // In memory or in the cache folder: no need to touch the photo.
+    if let Some(thumb) = thumb_cache().load(&photo.thumb_key(), || None) {
+        let _ = tx.send(MediaEvent::Loaded(photo, Some(thumb)));
+        let _ = tx.send(MediaEvent::Loaded(preview.clone(), None));
+        return;
+    }
+    // Only where reads take turns: elsewhere the photo itself comes as soon.
+    let shown = turns.turn(&preview.path).and_then(|turn| {
+        let head = {
+            let _turn = turn.lock();
+            fs.read_head(&preview.path, PICTURE_HEAD).ok()?
+        };
+        exif_preview_unscaled(&head)
+    });
+    let _ = tx.send(MediaEvent::Loaded(preview.clone(), shown));
 }
 
 /// Side to ask Windows for a system icon of a key with `px` (0: the fixed size).
@@ -922,6 +1010,10 @@ impl MediaStore {
             let turns = Arc::clone(&turns);
             let tx = tx.clone();
             Loader::new("thumbnail", 3, move |key: &MediaKey| {
+                if key.kind == MediaKind::Preview {
+                    load_preview(fs.as_ref(), &turns, key, &tx);
+                    return;
+                }
                 #[cfg(test)]
                 THUMBNAIL_LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let ext = key
@@ -1161,7 +1253,7 @@ impl MediaStore {
                 // Tell the queue the result was taken (it's redone only if evicted and requested
                 // again).
                 match key.kind {
-                    MediaKind::Thumbnail => self.thumbs.acknowledge(&key),
+                    MediaKind::Thumbnail | MediaKind::Preview => self.thumbs.acknowledge(&key),
                     MediaKind::SystemIcon | MediaKind::FolderIcon => self.icons.acknowledge(&key),
                     MediaKind::Video => self.videos.acknowledge(&key),
                     MediaKind::Pdf => self.pdfs.acknowledge(&key),
@@ -1172,8 +1264,13 @@ impl MediaStore {
                     // Its desktop.ini was read again and says otherwise now.
                     self.known.remove(&key.path);
                 }
-                self.insert(key, thumb);
-                self.evict(cx);
+                // A preview made while its photo's thumbnail came (from the cache) is no use.
+                let late = key.kind == MediaKind::Preview && self.decoded.contains(&key.photo());
+                if !late {
+                    self.drop_preview(&key, cx);
+                    self.insert(key, thumb);
+                    self.evict(cx);
+                }
             }
             MediaEvent::Known(key, kind) => {
                 self.icons.acknowledge(&key);
@@ -1209,9 +1306,32 @@ impl MediaStore {
     fn insert(&mut self, key: MediaKey, thumb: Option<Thumbnail>) {
         let image = thumb.and_then(to_render_image);
         let pixels = image.as_deref().map_or(0, image_bytes);
+        let preview = key.kind == MediaKind::Preview;
+        if preview && let Some(image) = &image {
+            PREVIEW_IMAGES.lock().insert(image.id);
+        }
         // A copy made while one was already here (decoded in the frame while the loader made it
         // too) was never drawn: dropping it is enough.
-        drop(self.decoded.insert(key, image, pixels));
+        if let Some(unused) = self.decoded.insert(key, image, pixels)
+            && preview
+        {
+            PREVIEW_IMAGES.lock().remove(&unused.id);
+        }
+    }
+
+    /// Once the thumbnail `key` is in (or found not to load), the preview that stood in for it
+    /// goes ([`MediaKind::Preview`]).
+    fn drop_preview(&mut self, key: &MediaKey, cx: &mut App) {
+        if key.kind != MediaKind::Thumbnail {
+            return;
+        }
+        let preview = MediaKey {
+            kind: MediaKind::Preview,
+            ..key.clone()
+        };
+        if let Some(image) = self.decoded.remove(&preview) {
+            free_image(image, cx);
+        }
     }
 
     /// Frees the least recently used decoded images over the budget, except the ones a view wants
@@ -1231,9 +1351,7 @@ impl MediaStore {
             .decoded
             .evict(|key| pins.is_pinned(key) || stand_ins.contains(key))
         {
-            // Remove from every window's GPU atlas; dropping the reference alone leaves the
-            // texture in video memory.
-            drop_image_later(image, cx);
+            free_image(image, cx);
         }
     }
 
@@ -1259,7 +1377,7 @@ impl MediaStore {
     /// Used when the last window closes, and by tests.
     pub(crate) fn drop_decoded(&mut self, cx: &mut App) {
         for image in self.decoded.drain() {
-            drop_image_later(image, cx);
+            free_image(image, cx);
         }
         self.known.clear();
         self.pins.clear();
@@ -1270,6 +1388,17 @@ impl MediaStore {
     #[cfg(test)]
     pub(crate) const fn decoded_bytes(&self) -> usize {
         self.decoded.bytes()
+    }
+
+    /// Takes a picture as if a loader had made it (tests).
+    #[cfg(test)]
+    pub(crate) fn deliver(
+        &mut self,
+        key: MediaKey,
+        thumb: Option<Thumbnail>,
+        cx: &mut Context<Self>,
+    ) {
+        self.handle(MediaEvent::Loaded(key, thumb), cx);
     }
 
     /// With no window open: frees decoded images and the in-memory compressed thumbnails. The
@@ -1309,7 +1438,7 @@ impl MediaStore {
     }
 
     /// For a picture not loaded at its own size: the key of the same file's picture at the closest
-    /// other size that is loaded.
+    /// other size that is loaded, else of its EXIF preview ([`MediaKind::Preview`]).
     fn stand_in(&self, key: &MediaKey) -> Option<MediaKey> {
         if !key.kind.is_picture() {
             return None;
@@ -1317,10 +1446,26 @@ impl MediaStore {
         let mut others: Vec<u32> = SOURCE_SIZES.into_iter().filter(|&s| s != key.px).collect();
         others.sort_by_key(|&s| s.abs_diff(key.px));
         let mut probe = key.clone();
-        others.into_iter().find_map(|px| {
-            probe.px = px;
-            self.decoded.image(&probe).is_some().then(|| probe.clone())
-        })
+        others
+            .into_iter()
+            .find_map(|px| {
+                probe.px = px;
+                self.decoded.image(&probe).is_some().then(|| probe.clone())
+            })
+            .or_else(|| {
+                let preview = key.preview()?;
+                self.decoded.image(&preview).is_some().then_some(preview)
+            })
+    }
+
+    /// Whether the photo of `preview` (a [`MediaKind::Preview`] key, on a disk that seeks) has
+    /// nothing to show until it is read whole: its preview not tried yet, no other size of it
+    /// decoded, and no compressed copy of its thumbnail in memory (which a frame decodes at once).
+    fn wants_preview(&self, preview: &MediaKey) -> bool {
+        let photo = preview.photo();
+        !self.decoded.contains(preview)
+            && self.stand_in(&photo).is_none()
+            && thumb_cache().in_memory(&photo.thumb_key()).is_none()
     }
 
     /// The volume `dir` is on, which thumbnails are allowed by: its drive root on Windows
@@ -1377,11 +1522,17 @@ impl MediaStore {
         }
         if self.local_pending.insert(root.clone()) {
             let shell = Arc::clone(&self.services.shell);
+            let turns = Arc::clone(&self.turns);
             let tx = self.tx.clone();
             let spawned = std::thread::Builder::new()
                 .name("local-disk".into())
                 .spawn(move || {
                     let local = shell.is_local_disk(&root);
+                    if local {
+                        // Whether its disk seeks is known before its first thumbnail is asked
+                        // for, so photos' previews come first there (`apply_wanted`).
+                        drop(turns.turn(&root));
+                    }
                     let _ = tx.send(MediaEvent::LocalDisk(root, local));
                 });
             if let Err(err) = spawned {
@@ -1433,6 +1584,7 @@ impl MediaStore {
                 .in_memory(&key.thumb_key())
                 .and_then(|bytes| arke_core::thumb_cache::decode(&bytes))
             {
+                self.drop_preview(key, cx);
                 self.insert(key.clone(), Some(thumb));
                 self.decoded_in_frame = true;
             }
@@ -1485,7 +1637,7 @@ impl MediaStore {
                 continue;
             }
             match key.kind {
-                MediaKind::Thumbnail => thumbs.push(key.clone()),
+                MediaKind::Thumbnail | MediaKind::Preview => thumbs.push(key.clone()),
                 MediaKind::SystemIcon | MediaKind::FolderIcon => icons.push(key.clone()),
                 MediaKind::Video => videos.push(key.clone()),
                 MediaKind::Pdf => pdfs.push(key.clone()),
@@ -1493,6 +1645,23 @@ impl MediaStore {
                 MediaKind::Device => devices.push(key.clone()),
             }
         }
+        // On a disk that seeks, by folder (nearly always one for the whole list).
+        let mut seeks_in: Option<(PathBuf, bool)> = None;
+        let thumbs = with_previews(thumbs, |preview| {
+            let dir = preview.path.parent().unwrap_or(&preview.path);
+            let cached = seeks_in
+                .as_ref()
+                .filter(|(known, _)| known == dir)
+                .map(|(_, seeks)| *seeks);
+            let seeks = if let Some(seeks) = cached {
+                seeks
+            } else {
+                let seeks = self.turns.seeks(&preview.path) == Some(true);
+                seeks_in = Some((dir.to_path_buf(), seeks));
+                seeks
+            };
+            seeks && self.wants_preview(preview)
+        });
         self.thumbs.set_wanted(thumbs);
         self.icons.set_wanted(icons);
         self.videos.set_wanted(videos);
@@ -1505,6 +1674,27 @@ impl MediaStore {
             self.decoded.touch(key);
         }
     }
+}
+
+/// The thumbnail loader's queue for the thumbnails `wanted` (in priority order, visible ones
+/// first): the previews of the JPEGs among them bigger than their EXIF preview
+/// ([`MediaKey::preview`]) that `stand_in` says should have one, in the same order, then the
+/// thumbnails themselves. So on a disk that seeks every photo wanted shows its preview, from a short
+/// read each, before any is read whole.
+fn with_previews(
+    wanted: Vec<MediaKey>,
+    mut stand_in: impl FnMut(&MediaKey) -> bool,
+) -> Vec<MediaKey> {
+    let mut previews = Vec::new();
+    for preview in wanted.iter().filter_map(MediaKey::preview) {
+        if stand_in(&preview) {
+            previews.push(preview);
+        }
+    }
+    if previews.is_empty() {
+        return wanted;
+    }
+    previews.into_iter().chain(wanted).collect()
 }
 
 /// Whether `path` ends in `.ts` (any case): a video only if its content says so.
@@ -1539,6 +1729,14 @@ fn image_bytes(image: &RenderImage) -> usize {
 /// kept every picture it had shown, about 7 MB each.
 pub(crate) fn drop_image_later(image: Arc<RenderImage>, cx: &mut App) {
     cx.defer(move |cx| cx.drop_image(image, None));
+}
+
+/// Frees an image the media store let go ([`drop_image_later`]); a preview stops being one.
+fn free_image(image: Arc<RenderImage>, cx: &mut App) {
+    PREVIEW_IMAGES.lock().remove(&image.id);
+    // Remove from every window's GPU atlas; dropping the reference alone leaves the texture in
+    // video memory.
+    drop_image_later(image, cx);
 }
 
 #[cfg(test)]
@@ -1763,6 +1961,86 @@ mod folder_picture_tests {
         remember_no_preview(&before);
         assert!(at(1, 96).is_none(), "found to hold none: not read again");
         assert!(at(2, 96).is_some(), "until it changes");
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::{MediaKey, MediaKind, with_previews};
+    use arke_core::{Entry, EntryKind};
+    use std::path::Path;
+
+    /// The thumbnail key of the file `name` of `size` bytes, at `px`.
+    fn key(name: &str, size: u64, px: u32) -> MediaKey {
+        let entry = Entry::new(name, EntryKind::File, size, None, 0);
+        MediaKey::sized(Path::new(r"C:\hdd"), &entry, Some(px)).expect("a key")
+    }
+
+    /// A phone photo's size.
+    const PHOTO: u64 = 7_000_000;
+
+    /// Only a big JPEG's thumbnail bigger than its EXIF preview has the preview stand in; at the
+    /// sizes the preview covers it is the thumbnail itself, from one short read.
+    #[test]
+    fn only_big_jpegs_wanted_bigger_than_their_preview_have_one() {
+        let photo = key("IMG_0001.JPG", PHOTO, 384);
+        assert_eq!(photo.kind, MediaKind::Thumbnail);
+        let preview = photo.preview().expect("a preview");
+        assert_eq!(preview.kind, MediaKind::Preview);
+        assert_eq!((&preview.path, preview.px), (&photo.path, 384));
+        assert_ne!(preview, photo, "a picture of its own");
+        assert_eq!(preview.photo(), photo);
+        assert_eq!(preview.preview(), None);
+        for px in [192, 256, 384, 512] {
+            assert!(key("a.jpg", PHOTO, px).preview().is_some(), "{px}");
+        }
+        for px in [96, 128] {
+            assert_eq!(key("a.jpg", PHOTO, px).preview(), None, "{px}: covered");
+        }
+        for name in ["b.jpeg", "c.JFIF"] {
+            assert!(key(name, PHOTO, 384).preview().is_some(), "{name}");
+        }
+        assert_eq!(key("d.png", PHOTO, 384).preview(), None, "no EXIF preview");
+        assert_eq!(
+            key("e.jpg", 100_000, 384).preview(),
+            None,
+            "read whole at once anyway"
+        );
+        // Too big to decode here: Windows makes its thumbnail.
+        let huge = key("f.jpg", 100 * 1024 * 1024, 384);
+        assert_eq!(huge.kind, MediaKind::Video);
+        assert_eq!(huge.preview(), None);
+    }
+
+    /// Where previews are wanted (a disk that seeks), all of them come before any photo, in the
+    /// photos' order; elsewhere the queue is the thumbnails alone, as it was.
+    #[test]
+    fn previews_come_before_every_photo_only_where_wanted() {
+        let a = key("a.jpg", PHOTO, 384);
+        let png = key("b.png", PHOTO, 384);
+        let c = key("c.jpg", PHOTO, 384);
+        let wanted = vec![a.clone(), png.clone(), c.clone()];
+        let mut asked = Vec::new();
+        let ssd = with_previews(wanted.clone(), |preview| {
+            asked.push(preview.clone());
+            false
+        });
+        assert_eq!(ssd, wanted, "a solid-state disk: unchanged");
+        assert_eq!(asked, [a.preview().unwrap(), c.preview().unwrap()]);
+        let hdd = with_previews(wanted.clone(), |_| true);
+        assert_eq!(
+            hdd,
+            [
+                a.preview().unwrap(),
+                c.preview().unwrap(),
+                a.clone(),
+                png.clone(),
+                c.clone()
+            ]
+        );
+        // One that has something to show already gets no preview.
+        let some = with_previews(wanted, |preview| preview.path != c.path);
+        assert_eq!(some, [a.preview().unwrap(), a, png, c]);
     }
 }
 
