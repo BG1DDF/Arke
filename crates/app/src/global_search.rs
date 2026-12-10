@@ -143,7 +143,8 @@ pub(crate) struct GlobalSearch {
     enabled: bool,
     service: Option<Arc<IndexService>>,
     pub(crate) status: IndexStatus,
-    /// Whether the background service is installed (`None`: not asked yet)
+    /// Whether the background service is installed (`None`: not asked yet, or a system without
+    /// one)
     pub(crate) service_installed: Option<bool>,
     /// The installed service's version when it isn't this Arke's (its program was copied at
     /// install and stays as it was when Arke updates): Settings offers to update it.
@@ -362,7 +363,9 @@ impl GlobalSearch {
             };
             let stored = this.update(cx, |this, cx| {
                 this.service = Some(service);
-                this.service_installed = Some(installed);
+                // Only Windows has the service to offer; elsewhere nothing asks about it, so the
+                // search panel shows no button to install it.
+                this.service_installed = cfg!(windows).then_some(installed);
                 this.service_outdated = outdated;
                 this.refresh_status(cx);
             });

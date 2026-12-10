@@ -182,7 +182,11 @@ const START_MENU: &str = if cfg!(windows) {
 
 /// The rows that change only what Windows does: other systems don't show them, so their search
 /// doesn't find them either.
-const WINDOWS_ONLY: &[&str] = &["settings.fast_copy", "settings.fast_recycle"];
+const WINDOWS_ONLY: &[&str] = &[
+    "settings.fast_copy",
+    "settings.fast_recycle",
+    "settings.service",
+];
 
 /// Every row the pages had before they were rearranged is found by its name, on the page it
 /// moved to (each page notes its rows under its own index).
