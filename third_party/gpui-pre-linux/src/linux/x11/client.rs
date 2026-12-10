@@ -649,6 +649,10 @@ impl X11Client {
         self.0.borrow().graphical_environment.clone()
     }
 
+    /// Arke: X11 has no activation tokens; its startup notification (`DESKTOP_STARTUP_ID`)
+    /// isn't implemented, so the token is dropped.
+    pub(crate) fn set_activation_token(&self, _token: String) {}
+
     pub fn process_x11_events(
         &self,
         xcb_connection: &XCBConnection,

@@ -607,6 +607,9 @@ pub trait Platform: 'static {
     fn graphical_environment(&self) -> Option<GraphicalEnvironment> {
         None
     }
+    /// Arke: keeps an activation token another process passed on, for the next window opened or
+    /// activated to take focus with. See [`App::set_activation_token`].
+    fn set_activation_token(&self, _token: String) {}
     fn app_path(&self) -> Result<PathBuf>;
     fn path_for_auxiliary_executable(&self, name: &str) -> Result<PathBuf>;
 

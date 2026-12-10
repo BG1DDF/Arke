@@ -700,6 +700,10 @@ impl Platform for LinuxPlatform {
         self.connection.borrow().graphical_environment()
     }
 
+    fn set_activation_token(&self, token: String) {
+        self.connection.borrow().set_activation_token(token);
+    }
+
     fn restart(&self, binary_path: Option<PathBuf>, arguments: Vec<std::ffi::OsString>) {
         use std::os::unix::process::CommandExt as _;
 

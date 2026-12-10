@@ -28,7 +28,8 @@ pub(crate) const OPEN_TIMEOUT: Duration = Duration::from_millis(9000);
 /// Timeout for the sender's whole exchange (connect plus waiting for the ack).
 pub(crate) const CLIENT_TIMEOUT: Duration = Duration::from_millis(3000);
 
-// The transport, the system's own (Windows: a named pipe, `platform/windows/pipe.rs`).
+// The transport, the system's own (Windows: a named pipe, `platform/windows/pipe.rs`; Linux: a
+// Unix socket, `platform/linux/instance.rs`).
 pub(crate) use crate::platform::sys::{
     Listener, ask, listen, process_exe, quit_resident_of, resident_exists, send, serve,
 };

@@ -1385,6 +1385,15 @@ impl App {
         self.platform.graphical_environment()
     }
 
+    /// Arke: an activation token another process passed on (on Linux, the
+    /// `XDG_ACTIVATION_TOKEN` a launcher gave the process that asked this one for a window), for
+    /// the next window opened or activated to take focus with. On Wayland a window can't take
+    /// focus without one from a recent user action. Replaces a token not used yet; does nothing
+    /// on other platforms, and on X11.
+    pub fn set_activation_token(&self, token: String) {
+        self.platform.set_activation_token(token);
+    }
+
     /// Arke: hides the mouse cursor until it moves over one of the app's windows again (a video
     /// player's controls fading out in fullscreen take the pointer with them).
     pub fn hide_cursor_until_mouse_moves(&self) {

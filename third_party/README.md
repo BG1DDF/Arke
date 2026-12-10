@@ -102,6 +102,15 @@ and `wayland` features, unchanged except for:
   xdg-output, which every major compositor has. Mutter, unless it scales its layout (fractional
   scaling off), gives the mode's own size there for an output at 200%; like GTK, a logical size
   that is the mode's at a scale above 1 is taken as device pixels.
+- Activation tokens passed on by another process (`src/linux/platform.rs`
+  `set_activation_token`, `src/linux/display_connection.rs`, `src/linux/wayland/client.rs`
+  `WaylandConnection::set_activation_token`, `WaylandClientStatePtr::take_activation_token`;
+  `src/linux/wayland/window.rs` `activate`; a no-op on X11 in `src/linux/x11/client.rs`). Upstream
+  uses only the token the process was started with, for its first window. The resident Arke
+  opens windows for later launches, which pass on their `XDG_ACTIVATION_TOKEN`: kept as the
+  startup token is, the next toplevel window opened takes focus with it, or `activate` uses it
+  instead of asking for a token of its own, which the compositor grants no focus without a recent
+  press.
 
 ## gpui-pre-wgpu 0.3.14
 
@@ -676,6 +685,9 @@ With them, tests read what a screen reader is given through `Window::debug_a11y_
 - `src/gestures.rs` `advance_gesture_clock` (test support only) and `now`: the touch recognizer
   reads its own clock, which a test can hold still and move by hand, so a flick's release velocity
   and glide don't depend on how busy the machine is. Without a test moving it, it is the real time.
+- `src/app.rs` `App::set_activation_token` and `src/platform.rs` `Platform::set_activation_token`
+  (a no-op by default): hands the platform an activation token another process passed on, for
+  the next window opened or activated to take focus with (see gpui-pre-linux).
 
 The `examples`, `tests` and `benches` folders and their
 `Cargo.toml` entries are left out. Offered upstream; drop this copy once a gpui-pre has it.

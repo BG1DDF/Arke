@@ -3,6 +3,7 @@
 //! taken from there give way to modules of Linux's own.
 
 pub(crate) mod http;
+mod instance;
 pub(crate) mod shell;
 pub(crate) mod sys;
 mod trash;

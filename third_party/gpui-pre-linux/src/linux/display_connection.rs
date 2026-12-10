@@ -114,6 +114,12 @@ impl DisplayConnection {
         dispatch!(self, connection => Some(connection.graphical_environment()), headless => None)
     }
 
+    /// Arke: keeps `token` for the next window opened or activated to take focus with. Headless
+    /// windows take no focus.
+    pub(crate) fn set_activation_token(&self, token: String) {
+        dispatch!(self, connection => connection.set_activation_token(token), headless => ())
+    }
+
     pub(crate) fn keyboard_layout(&self) -> Box<dyn PlatformKeyboardLayout> {
         dispatch!(
             self,

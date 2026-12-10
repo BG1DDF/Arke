@@ -9,6 +9,7 @@ pub mod env;
 pub mod file_actions;
 pub mod file_manager;
 pub mod http;
+pub mod instance;
 pub mod locale;
 pub mod mime;
 pub mod mount_watch;

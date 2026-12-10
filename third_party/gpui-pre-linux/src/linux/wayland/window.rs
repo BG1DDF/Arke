@@ -2080,6 +2080,14 @@ impl PlatformWindow for WaylandWindow {
             return;
         }
         let state = self.borrow();
+        // Arke: a token another process passed on (`App::set_activation_token`) comes from a
+        // user action, so it lets the window take focus where one requested now wouldn't.
+        if let Some(activation) = &state.globals.activation
+            && let Some(token) = state.client.take_activation_token()
+        {
+            activation.activate(token, &state.surface);
+            return;
+        }
         if let (Some(activation), Some(app_id)) = (&state.globals.activation, state.app_id.clone())
         {
             let token = activation.get_activation_token(

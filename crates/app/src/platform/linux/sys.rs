@@ -139,3 +139,10 @@ pub(crate) fn mouse_hover_time() -> std::time::Duration {
 pub(crate) fn system_accent() -> Option<u32> {
     arke_platform::linux::system::system_accent()
 }
+
+// Arke's own socket: the resident process serves it, later launches send it what to open
+// (`linux/instance.rs`); and the processes it deals with
+pub(crate) use super::instance::{
+    Listener, apply_activation_token, ask, listen, quit_resident_of, resident_exists, send, serve,
+};
+pub(crate) use arke_platform::linux::instance::{process_exe, process_running, wait_for_process};

@@ -295,6 +295,11 @@ pub(crate) use super::port::sys::{
 pub(crate) use super::windows::pipe::{
     Listener, ask, listen, process_exe, quit_resident_of, resident_exists, send, serve,
 };
+// The activation token a request to the resident Arke came with, given to GPUI before it is
+// handled so the window it opens may take the focus (Wayland; Windows passes foreground rights
+// from the sender instead)
+#[cfg(target_os = "linux")]
+pub(crate) use super::port::sys::apply_activation_token;
 
 // OS strings as the system's 16-bit units, exactly (protocols, the command line), and the
 // command line as the system passed it

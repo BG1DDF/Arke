@@ -716,6 +716,14 @@ impl WaylandClientStatePtr {
             .activation_context()
     }
 
+    /// Arke: takes the token kept for the next window to take focus with
+    /// (`WaylandConnection::set_activation_token`, or the startup one no window used), if any.
+    pub fn take_activation_token(&self) -> Option<String> {
+        let client = self.0.upgrade()?;
+        let mut state = client.try_borrow_mut().ok()?;
+        state.startup_activation_token.take()
+    }
+
     pub fn start_external_drag(
         &self,
         surface: &wl_surface::WlSurface,
@@ -1296,6 +1304,12 @@ impl WaylandConnection {
 
     pub(crate) fn graphical_environment(&self) -> GraphicalEnvironment {
         self.0.borrow().graphical_environment.clone()
+    }
+
+    /// Arke: keeps `token` for the next toplevel window opened (as the startup token is) or
+    /// activated to take focus with.
+    pub(crate) fn set_activation_token(&self, token: String) {
+        self.0.borrow_mut().startup_activation_token = Some(token);
     }
 }
 
