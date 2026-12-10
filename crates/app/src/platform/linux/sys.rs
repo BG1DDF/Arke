@@ -82,3 +82,60 @@ pub(crate) fn watch_drives() -> flume::Receiver<crate::platform::DriveEvent> {
 pub(crate) fn webdav_transport() -> Option<std::sync::Arc<dyn arke_remote::dav::Transport>> {
     arke_platform::linux::dav::webdav_transport()
 }
+
+// ─── Priorities, memory, power and the desktop's input settings (`arke_platform::linux::system`)
+
+/// Lowers this thread's I/O and CPU priority: idle I/O class, nicer.
+pub(crate) fn lower_io_priority() {
+    arke_platform::linux::system::lower_io_priority();
+}
+
+/// Lowers or restores the whole process's priority in the background.
+pub(crate) fn set_background_priority(background: bool) {
+    arke_platform::linux::system::set_process_background(background);
+}
+
+/// This thread at background priority: idle I/O class and the nicest CPU value.
+pub(crate) fn set_thread_background_priority() -> std::io::Result<()> {
+    arke_platform::linux::system::set_thread_background_priority()
+}
+
+/// Whether background work may run now: memory isn't short, the system isn't saving energy.
+pub(crate) fn background_work_ok() -> bool {
+    arke_platform::linux::system::background_work_ok()
+}
+
+/// This process's memory use, as `/proc/self/status` tells it.
+pub(crate) fn memory_use() -> Option<(u64, u64, u64, u64)> {
+    arke_platform::linux::system::memory_use()
+}
+
+/// Whether NetworkManager says the connection is metered.
+pub(crate) fn connection_metered() -> bool {
+    arke_platform::linux::system::connection_metered()
+}
+
+/// Whether logind has announced a shutdown or restart.
+pub(crate) fn shutting_down() -> bool {
+    arke_platform::linux::system::shutting_down()
+}
+
+/// Calls `handler` when a fatal signal is about to end the process.
+pub(crate) fn on_crash(handler: fn(u32, usize, &str)) {
+    arke_platform::linux::system::on_crash(handler);
+}
+
+/// The desktop's double-click time.
+pub(crate) fn double_click_time() -> std::time::Duration {
+    arke_platform::linux::system::double_click_time()
+}
+
+/// How long the pointer rests before it counts as hovering.
+pub(crate) fn mouse_hover_time() -> std::time::Duration {
+    arke_platform::linux::system::mouse_hover_time()
+}
+
+/// The desktop's accent color as 0xRRGGBB.
+pub(crate) fn system_accent() -> Option<u32> {
+    arke_platform::linux::system::system_accent()
+}

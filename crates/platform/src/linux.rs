@@ -13,6 +13,7 @@ pub mod locale;
 pub mod mime;
 pub mod mount_watch;
 pub mod mounts;
+pub mod system;
 pub mod terminal;
 pub mod time;
 pub mod trash;

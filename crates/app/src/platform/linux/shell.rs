@@ -202,6 +202,16 @@ fn launch(
     Ok(())
 }
 
+/// `text` split into words as a shell does; an error when it has none or a quote doesn't close.
+fn split_line(text: &str) -> Result<Vec<OsString>, ShellError> {
+    let words = arke_platform::linux::system::split_command(text)
+        .filter(|words| !words.is_empty())
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a command line")
+        })?;
+    Ok(words)
+}
+
 // "More options": the actions other file managers add to their menus (`file_actions`).
 
 /// The actions as read last; `None` until read once. A menu that opens is told from it whether
@@ -713,7 +723,47 @@ impl Shell for SystemShell {
         open_with(&entry, &[folder.to_path_buf()])
     }
 
+    /// In the user's terminal, in `dir`: the path bar's `htop`, `bash`, `code .`. A GUI program
+    /// started this way gets a terminal around it that closes with it.
+    fn run_in(&self, command_line: &str, dir: &Path) -> Result<(), ShellError> {
+        debug_assert!(
+            !arke_core::fs::is_ui_thread(),
+            "run_in must not run on the UI thread"
+        );
+        let mut line = split_line(command_line)?;
+        let program = line[0].to_string_lossy().into_owned();
+        // A relative path is the folder's, not the process's.
+        let found = if program.contains('/') && !Path::new(&program).is_absolute() {
+            dir.join(&program)
+        } else {
+            PathBuf::from(&program)
+        };
+        let found = apps::find_program(&found.to_string_lossy()).ok_or_else(|| {
+            ShellError::from(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                program.clone(),
+            ))
+        })?;
+        line[0] = found.into_os_string();
+        let terminal = Terminal::find().ok_or_else(no_terminal)?;
+        launch(&terminal.command(dir, &line), Some(dir), &[])
+    }
+
+    /// Directly, never through a shell: `args` is split into words as a shell would.
+    fn run_program(&self, program: &Path, args: &std::ffi::OsStr) -> Result<(), ShellError> {
+        debug_assert!(
+            !arke_core::fs::is_ui_thread(),
+            "run_program must not run on the UI thread"
+        );
+        let mut line = vec![program.as_os_str().to_owned()];
+        if !args.is_empty() {
+            line.extend(split_line(&args.to_string_lossy())?);
+        }
+        launch(&line, None, &[])
+    }
+
+    /// UTF-8, or the character set of the user's locale when it names another (Big5, EUC-JP...).
     fn decode_ansi(&self, bytes: &[u8]) -> String {
-        Unported.decode_ansi(bytes)
+        arke_platform::linux::system::decode_ansi(bytes)
     }
 }

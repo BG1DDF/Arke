@@ -883,7 +883,7 @@ fn escape_in(text: &str, open: Option<char>) -> String {
 
 /// `text` split into words as a POSIX shell (and GLib's `g_shell_parse_argv`) does, quotes and
 /// backslashes undone; `None` when a quote doesn't close.
-fn shell_words(text: &str) -> Option<Vec<OsString>> {
+pub(crate) fn shell_words(text: &str) -> Option<Vec<OsString>> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut in_word = false;
