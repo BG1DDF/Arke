@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, Ref, RefCell, RefMut},
     ffi::c_void,
+    ops::Range,
     ptr::NonNull,
     rc::Rc,
     sync::Arc,
@@ -38,9 +39,9 @@ use gpui::{
     AnyWindowHandle, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
     FrameRequestSource, GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
-    PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls, WindowDecorations,
-    WindowKind, WindowParams, WindowVisibility,
+    PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, TextInputStateChange, Tiling,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls,
+    WindowDecorations, WindowKind, WindowParams, WindowVisibility,
     layer_shell::{Anchor, LayerShellNotSupportedError},
     point,
     popup::PopupOptions,
@@ -122,6 +123,9 @@ pub struct WaylandWindowState {
     bounds: Bounds<Pixels>,
     scale: f32,
     input_handler: Option<PlatformInputHandler>,
+    /// The focused text field, its caret or its text changed: the input method's cursor
+    /// rectangle is updated after the next frame, once the field is laid out.
+    ime_dirty: bool,
     decorations: WindowDecorations,
     background_appearance: WindowBackgroundAppearance,
     fullscreen: bool,
@@ -709,6 +713,7 @@ impl WaylandWindowState {
             bounds: options.bounds,
             scale: 1.0,
             input_handler: None,
+            ime_dirty: false,
             decorations: WindowDecorations::Client,
             background_appearance: WindowBackgroundAppearance::Opaque,
             fullscreen: false,
@@ -853,9 +858,95 @@ enum FrameLoop {
 pub(crate) struct WaylandWindow(pub WaylandWindowStatePtr);
 pub enum ImeInput {
     InsertText(String),
-    SetMarkedText(String),
+    /// Text being composed, with the selection in it (UTF-16) when the input method placed one.
+    SetMarkedText(String, Option<Range<usize>>),
     UnmarkText,
     DeleteText,
+    /// Deletes this many UTF-8 bytes before and after the selection, after the text being
+    /// composed (text-input-v3 `delete_surrounding_text`).
+    DeleteSurroundingText {
+        before: u32,
+        after: u32,
+    },
+}
+
+/// The UTF-16 selection in preedit `text` of text-input-v3's `cursor_begin` and `cursor_end`
+/// (byte offsets); `None` when they are negative, a hidden cursor.
+pub(crate) fn preedit_selection(text: &str, begin: i32, end: i32) -> Option<Range<usize>> {
+    let begin = usize::try_from(begin).ok()?;
+    let end = usize::try_from(end).ok()?;
+    let utf16 = |byte: usize| -> usize {
+        text.char_indices()
+            .take_while(|(index, _)| *index < byte)
+            .map(|(_, c)| c.len_utf16())
+            .sum()
+    };
+    Some(utf16(begin.min(end))..utf16(begin.max(end)))
+}
+
+/// The UTF-16 length of the shortest end of `text` that is at least `bytes` UTF-8 bytes long
+/// (all of it when it is shorter).
+fn utf16_len_of_last_bytes(text: &str, bytes: usize) -> usize {
+    let mut taken = 0;
+    let mut units = 0;
+    for c in text.chars().rev() {
+        if taken >= bytes {
+            break;
+        }
+        taken += c.len_utf8();
+        units += c.len_utf16();
+    }
+    units
+}
+
+/// The UTF-16 length of the shortest start of `text` that is at least `bytes` UTF-8 bytes long
+/// (all of it when it is shorter).
+fn utf16_len_of_first_bytes(text: &str, bytes: usize) -> usize {
+    let mut taken = 0;
+    let mut units = 0;
+    for c in text.chars() {
+        if taken >= bytes {
+            break;
+        }
+        taken += c.len_utf8();
+        units += c.len_utf16();
+    }
+    units
+}
+
+/// Deletes `before` UTF-8 bytes before the selection and `after` after it, as text-input-v3's
+/// `delete_surrounding_text` asks. A UTF-16 unit is never longer than the UTF-8 bytes it
+/// encodes, so `before` units before the selection hold at least `before` bytes.
+fn delete_surrounding_text(input_handler: &mut PlatformInputHandler, before: u32, after: u32) {
+    let Some(selection) = input_handler.selected_text_range(false) else {
+        return;
+    };
+    let selection = selection.range;
+    let (before, after) = (before as usize, after as usize);
+    let mut adjusted = None;
+    if after > 0 {
+        let end = selection.end.saturating_add(after);
+        let end = input_handler
+            .text_length_utf16()
+            .map_or(end, |length| end.min(length));
+        let text = input_handler
+            .text_for_range(selection.end..end, &mut adjusted)
+            .unwrap_or_default();
+        let units = utf16_len_of_first_bytes(&text, after);
+        if units > 0 {
+            input_handler.replace_text_in_range(Some(selection.end..selection.end + units), "");
+        }
+    }
+    if before > 0 {
+        let start = selection.start.saturating_sub(before);
+        let text = input_handler
+            .text_for_range(start..selection.start, &mut adjusted)
+            .unwrap_or_default();
+        let units = utf16_len_of_last_bytes(&text, before).min(selection.start);
+        if units > 0 {
+            input_handler.replace_text_in_range(Some(selection.start - units..selection.start), "");
+        }
+    }
 }
 
 impl Drop for WaylandWindow {
@@ -1060,6 +1151,7 @@ impl WaylandWindowStatePtr {
             signal_source,
         });
         self.update_ime_enabled();
+        self.update_ime_cursor_rectangle();
         drop(callbacks);
 
         self.complete_frame();
@@ -1679,14 +1771,18 @@ impl WaylandWindowStatePtr {
             return;
         }
         let mut state = self.state.borrow_mut();
+        state.ime_dirty = true;
         if let Some(mut input_handler) = state.input_handler.take() {
             drop(state);
             match ime {
                 ImeInput::InsertText(text) => {
                     input_handler.replace_text_in_range(None, &text);
                 }
-                ImeInput::SetMarkedText(text) => {
-                    input_handler.replace_and_mark_text_in_range(None, &text, None);
+                ImeInput::SetMarkedText(text, selection) => {
+                    // Empty text with nothing marked would replace the selection.
+                    if !text.is_empty() || input_handler.marked_text_range().is_some() {
+                        input_handler.replace_and_mark_text_in_range(None, &text, selection);
+                    }
                 }
                 ImeInput::UnmarkText => {
                     input_handler.unmark_text();
@@ -1696,8 +1792,33 @@ impl WaylandWindowStatePtr {
                         input_handler.replace_text_in_range(Some(marked), "");
                     }
                 }
+                ImeInput::DeleteSurroundingText { before, after } => {
+                    // The input method counts around the caret as if nothing were composed.
+                    if let Some(marked) = input_handler.marked_text_range() {
+                        input_handler.replace_text_in_range(Some(marked), "");
+                    }
+                    delete_surrounding_text(&mut input_handler, before, after);
+                }
             }
             self.state.borrow_mut().input_handler = Some(input_handler);
+        }
+    }
+
+    /// Moves the input method's cursor rectangle to the focused text field's caret when it may
+    /// have moved. Runs after a frame, when the field has laid out its text: right after an
+    /// edit the field can't say yet where the caret is.
+    fn update_ime_cursor_rectangle(&self) {
+        let mut state = self.state.borrow_mut();
+        if !std::mem::take(&mut state.ime_dirty) || !state.active {
+            return;
+        }
+        let client = state.client.clone();
+        drop(state);
+        if client.ime_enabled() != Some(true) {
+            return;
+        }
+        if let Some(area) = self.get_ime_area() {
+            client.update_ime_position(area);
         }
     }
 
@@ -2334,6 +2455,18 @@ impl PlatformWindow for WaylandWindow {
         state.client.start_external_drag(&state.surface, payload)
     }
 
+    fn start_file_drag_out(
+        &self,
+        paths: &[std::path::PathBuf],
+        actions: gpui::FileDragActions,
+        done: Box<dyn FnOnce(gpui::FileDragOutcome)>,
+    ) -> bool {
+        let state = self.borrow();
+        state
+            .client
+            .start_file_drag_out(&state.surface, paths, actions, done)
+    }
+
     fn start_window_resize(&self, edge: gpui::ResizeEdge) {
         let state = self.borrow();
         if let Some(toplevel) = state.surface_state.toplevel() {
@@ -2497,6 +2630,12 @@ impl PlatformWindow for WaylandWindow {
             return;
         }
         state.client.update_ime_position(bounds);
+    }
+
+    fn text_input_state_changed(&self, _change: TextInputStateChange) {
+        // The caret or the text of the focused text field changed: the cursor rectangle follows
+        // after the next frame.
+        self.borrow_mut().ime_dirty = true;
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
@@ -2860,4 +2999,33 @@ fn inset_by_tiling(mut bounds: Bounds<Pixels>, inset: Pixels, tiling: Tiling) ->
     }
 
     bounds
+}
+
+#[cfg(test)]
+mod ime_tests {
+    use super::{preedit_selection, utf16_len_of_first_bytes, utf16_len_of_last_bytes};
+
+    #[test]
+    fn preedit_cursor_bytes_become_utf16() {
+        // "nǐ你😀": n is 1 byte, ǐ 2, 你 3, 😀 4 (2 UTF-16 units).
+        let text = "n\u{1d0}\u{4f60}\u{1F600}";
+        assert_eq!(preedit_selection(text, 0, 0), Some(0..0));
+        assert_eq!(preedit_selection(text, 3, 3), Some(2..2));
+        assert_eq!(preedit_selection(text, 6, 10), Some(3..5));
+        assert_eq!(preedit_selection(text, 10, 6), Some(3..5));
+        assert_eq!(preedit_selection(text, 99, 99), Some(5..5));
+        assert_eq!(preedit_selection(text, -1, -1), None);
+    }
+
+    #[test]
+    fn surrounding_bytes_become_utf16() {
+        let text = "a\u{4f60}\u{1F600}";
+        assert_eq!(utf16_len_of_last_bytes(text, 0), 0);
+        assert_eq!(utf16_len_of_last_bytes(text, 4), 2);
+        assert_eq!(utf16_len_of_last_bytes(text, 5), 3);
+        assert_eq!(utf16_len_of_last_bytes(text, 99), 4);
+        assert_eq!(utf16_len_of_first_bytes(text, 1), 1);
+        assert_eq!(utf16_len_of_first_bytes(text, 2), 2);
+        assert_eq!(utf16_len_of_first_bytes(text, 99), 4);
+    }
 }

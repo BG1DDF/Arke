@@ -5,9 +5,9 @@ use crate::linux::X11ClientStatePtr;
 use gpui::{
     AnyWindowHandle, Bounds, Decorations, DevicePixels, ForegroundExecutor, GpuSpecs, Modifiers,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
-    Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, ScaledPixels, Scene, Size,
-    Tiling, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
-    WindowDecorations, WindowKind, WindowParams, WindowVisibility, popup, px,
+    Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size,
+    TextInputStateChange, Tiling, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+    WindowControlArea, WindowDecorations, WindowKind, WindowParams, WindowVisibility, popup, px,
 };
 use gpui_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig};
 
@@ -68,6 +68,7 @@ x11rb::atom_manager! {
         _NET_WM_STATE_HIDDEN,
         _NET_WM_STATE_FOCUSED,
         _NET_ACTIVE_WINDOW,
+        _NET_WM_USER_TIME,
         _NET_WM_SYNC_REQUEST,
         _NET_WM_SYNC_REQUEST_COUNTER,
         _NET_WM_BYPASS_COMPOSITOR,
@@ -85,6 +86,17 @@ x11rb::atom_manager! {
         _GTK_EDGE_CONSTRAINTS,
         _NET_CLIENT_LIST_STACKING,
     }
+}
+
+/// Arke: the X server time a startup notification id holds (`<anything>_TIME<time>`, the time of
+/// the user action that launched the program), if it does.
+fn startup_time(startup_id: &str) -> Option<u32> {
+    let at = startup_id.rfind("_TIME")?;
+    let digits = &startup_id[at + "_TIME".len()..];
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    digits[..end].parse().ok().filter(|&time| time != 0)
 }
 
 fn query_render_extent(
@@ -315,6 +327,9 @@ pub struct X11WindowState {
     renderer: Option<WgpuRenderer>,
     display: Rc<dyn PlatformDisplay>,
     input_handler: Option<PlatformInputHandler>,
+    /// The focused text field, its caret or its text changed: the input method is told after the
+    /// next frame (`X11WindowStatePtr::sync_xim`), once the field is laid out.
+    ime_dirty: bool,
     appearance: WindowAppearance,
     background_appearance: WindowBackgroundAppearance,
     maximized_vertical: bool,
@@ -665,6 +680,26 @@ impl X11WindowState {
                 )?;
             }
 
+            // The window's class, which the dock and the application menu match to a desktop
+            // entry (`StartupWMClass`); `set_app_id` writes the same after the window exists.
+            if let Some(app_id) = params.app_id.as_ref() {
+                let mut data = Vec::with_capacity(app_id.len() * 2 + 2);
+                data.extend(app_id.bytes());
+                data.push(b'\0');
+                data.extend(app_id.bytes());
+                data.push(b'\0');
+                check_reply(
+                    || "X11 ChangeProperty8 on WM_CLASS failed.",
+                    xcb.change_property8(
+                        xproto::PropMode::REPLACE,
+                        x_window,
+                        xproto::AtomEnum::WM_CLASS,
+                        xproto::AtomEnum::STRING,
+                        &data,
+                    ),
+                )?;
+            }
+
             if params.kind == WindowKind::PopUp {
                 check_reply(
                     || "X11 ChangeProperty32 setting window type for pop-up failed.",
@@ -906,6 +941,7 @@ impl X11WindowState {
                 renderer: Some(renderer),
                 atoms: *atoms,
                 input_handler: None,
+                ime_dirty: false,
                 active: false,
                 // The window is not mapped until the client sees `MapNotify`.
                 visibility: WindowVisibility::Hidden,
@@ -1283,6 +1319,44 @@ impl X11WindowStatePtr {
             fun(request_frame_options);
             self.callbacks.borrow_mut().request_frame = Some(fun);
         }
+        self.sync_xim(false);
+    }
+
+    /// Tells the input method whether a text field of this window has the keyboard and where its
+    /// caret is, when that may have changed: `force`, or a text input change since the last time.
+    /// Runs after a frame, when the field has laid out its text and can say where the caret is.
+    pub fn sync_xim(&self, force: bool) {
+        let mut state = self.state.borrow_mut();
+        let dirty = std::mem::take(&mut state.ime_dirty);
+        if !(dirty || force) || !state.client.has_keyboard(self.x_window) {
+            return;
+        }
+        let client = state.client.clone();
+        let scale_factor = state.scale_factor;
+        let input_handler = state.input_handler.take();
+        drop(state);
+        let (text_input, area) = match input_handler {
+            Some(mut input_handler) => {
+                let text_input = input_handler.query_accepts_focused_text_input();
+                let area = if text_input {
+                    input_handler.ime_candidate_bounds()
+                } else {
+                    None
+                };
+                self.state.borrow_mut().input_handler = Some(input_handler);
+                (text_input, area)
+            }
+            None => (false, None),
+        };
+        // The spot is where the text goes; input methods put their candidate window under it.
+        let spot = area.map(|area| {
+            let area = area.scale(scale_factor);
+            xim::Point {
+                x: area.origin.x.as_f32() as i16,
+                y: (area.origin.y + area.size.height).as_f32() as i16,
+            }
+        });
+        client.update_xim(self.x_window, text_input, spot);
     }
 
     pub fn handle_input(&self, input: PlatformInput) {
@@ -1318,6 +1392,7 @@ impl X11WindowStatePtr {
             return;
         }
         let mut state = self.state.borrow_mut();
+        state.ime_dirty = true;
         if let Some(mut input_handler) = state.input_handler.take() {
             drop(state);
             input_handler.replace_text_in_range(None, &text);
@@ -1326,14 +1401,25 @@ impl X11WindowStatePtr {
         }
     }
 
-    pub fn handle_ime_preedit(&self, text: String) {
+    /// Text being composed replaces the composition (or the selection), marked; `caret` is the
+    /// caret in it (UTF-16), at its end when `None`.
+    pub fn handle_ime_preedit(&self, text: String, caret: Option<usize>) {
         if self.is_blocked() {
             return;
         }
         let mut state = self.state.borrow_mut();
+        state.ime_dirty = true;
         if let Some(mut input_handler) = state.input_handler.take() {
             drop(state);
-            input_handler.replace_and_mark_text_in_range(None, &text, None);
+            // An input method clears its text when a composition ends, also one already ended
+            // here (a click, a reset): with nothing marked, that would replace the selection.
+            if !text.is_empty() || input_handler.marked_text_range().is_some() {
+                input_handler.replace_and_mark_text_in_range(
+                    None,
+                    &text,
+                    caret.map(|caret| caret..caret),
+                );
+            }
             let mut state = self.state.borrow_mut();
             state.input_handler = Some(input_handler);
         }
@@ -1344,6 +1430,7 @@ impl X11WindowStatePtr {
             return;
         }
         let mut state = self.state.borrow_mut();
+        state.ime_dirty = true;
         if let Some(mut input_handler) = state.input_handler.take() {
             drop(state);
             input_handler.unmark_text();
@@ -1357,6 +1444,7 @@ impl X11WindowStatePtr {
             return;
         }
         let mut state = self.state.borrow_mut();
+        state.ime_dirty = true;
         if let Some(mut input_handler) = state.input_handler.take() {
             drop(state);
             if let Some(marked) = input_handler.marked_text_range() {
@@ -1365,21 +1453,6 @@ impl X11WindowStatePtr {
             let mut state = self.state.borrow_mut();
             state.input_handler = Some(input_handler);
         }
-    }
-
-    pub fn get_ime_area(&self) -> Option<Bounds<ScaledPixels>> {
-        let mut state = self.state.borrow_mut();
-        let scale_factor = state.scale_factor;
-        let mut bounds: Option<Bounds<Pixels>> = None;
-        if let Some(mut input_handler) = state.input_handler.take() {
-            drop(state);
-            if let Some(selection) = input_handler.selected_text_range(true) {
-                bounds = input_handler.bounds_for_range(selection.range);
-            }
-            let mut state = self.state.borrow_mut();
-            state.input_handler = Some(input_handler);
-        };
-        bounds.map(|b| b.scale(scale_factor))
     }
 
     pub fn set_bounds(&self, bounds: Bounds<i32>) -> anyhow::Result<()> {
@@ -1394,6 +1467,8 @@ impl X11WindowStatePtr {
             // because it contains wrong values.
             if is_resize {
                 state.bounds.size = bounds.size;
+                // The layout moves the text field and its caret.
+                state.ime_dirty = true;
             } else {
                 state.bounds = bounds;
             }
@@ -1635,11 +1710,40 @@ impl PlatformWindow for X11Window {
             xcb_flush(&self.0.xcb);
             return;
         }
-        let data = [1, xproto::Time::CURRENT_TIME.into(), 0, 0, 0];
+        // Arke: a startup id another process passed on (`App::set_activation_token`, its
+        // `DESKTOP_STARTUP_ID`) holds the time of the user action that launched it. Given as the
+        // window's user time and the request's, the window manager lets the window take the
+        // focus. Without one the request is made as a pager's (source 2), which window managers
+        // honour as the user's own.
+        let launched_at = self
+            .0
+            .state
+            .borrow()
+            .client
+            .take_activation_token()
+            .as_deref()
+            .and_then(startup_time);
+        let atoms = self.0.state.borrow().atoms;
+        let data: [u32; 5] = match launched_at {
+            Some(time) => {
+                self.0
+                    .xcb
+                    .change_property32(
+                        xproto::PropMode::REPLACE,
+                        self.0.x_window,
+                        atoms._NET_WM_USER_TIME,
+                        xproto::AtomEnum::CARDINAL,
+                        &[time],
+                    )
+                    .log_err();
+                [1, time, 0, 0, 0]
+            }
+            None => [2, u32::from(xproto::Time::CURRENT_TIME), 0, 0, 0],
+        };
         let message = xproto::ClientMessageEvent::new(
             32,
             self.0.x_window,
-            self.0.state.borrow().atoms._NET_ACTIVE_WINDOW,
+            atoms._NET_ACTIVE_WINDOW,
             data,
         );
         self.0
@@ -1944,6 +2048,16 @@ impl PlatformWindow for X11Window {
         self.send_moveresize(MOVERESIZE_MOVE).log_err();
     }
 
+    fn start_file_drag_out(
+        &self,
+        paths: &[std::path::PathBuf],
+        actions: gpui::FileDragActions,
+        done: Box<dyn FnOnce(gpui::FileDragOutcome)>,
+    ) -> bool {
+        let client = self.0.state.borrow().client.clone();
+        client.start_file_drag_out(&self.0, paths, actions, done)
+    }
+
     fn start_window_resize(&self, edge: ResizeEdge) {
         self.send_moveresize(resize_edge_to_moveresize(edge))
             .log_err();
@@ -2079,11 +2193,16 @@ impl PlatformWindow for X11Window {
         }
     }
 
-    fn update_ime_position(&self, bounds: Bounds<Pixels>) {
-        let state = self.0.state.borrow();
-        let client = state.client.clone();
-        drop(state);
-        client.update_ime_position(bounds);
+    fn update_ime_position(&self, _bounds: Bounds<Pixels>) {
+        // The spot is taken from the input handler after the next frame, where the composition
+        // starts (`X11WindowStatePtr::sync_xim`).
+        self.0.state.borrow_mut().ime_dirty = true;
+    }
+
+    fn text_input_state_changed(&self, _change: TextInputStateChange) {
+        // A text field gained or lost the keyboard, or its caret or text changed: focus the input
+        // context or not, and move the candidate window, after the next frame.
+        self.0.state.borrow_mut().ime_dirty = true;
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
@@ -2173,5 +2292,19 @@ struct TrivialDeactivationHandler {
 impl accesskit::DeactivationHandler for TrivialDeactivationHandler {
     fn deactivate_accessibility(&mut self) {
         (self.callback)();
+    }
+}
+
+#[cfg(test)]
+mod startup_id_tests {
+    use super::startup_time;
+
+    #[test]
+    fn startup_ids_give_the_launch_time() {
+        assert_eq!(startup_time("gnome-shell-1234-host-arke-1_TIME98765"), Some(98765));
+        assert_eq!(startup_time("kwin-x_TIME12_TIME34"), Some(34));
+        assert_eq!(startup_time("no-time-here"), None);
+        assert_eq!(startup_time("x_TIME0"), None);
+        assert_eq!(startup_time("x_TIME"), None);
     }
 }

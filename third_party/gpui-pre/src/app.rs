@@ -1388,8 +1388,9 @@ impl App {
     /// Arke: an activation token another process passed on (on Linux, the
     /// `XDG_ACTIVATION_TOKEN` a launcher gave the process that asked this one for a window), for
     /// the next window opened or activated to take focus with. On Wayland a window can't take
-    /// focus without one from a recent user action. Replaces a token not used yet; does nothing
-    /// on other platforms, and on X11.
+    /// focus without one from a recent user action. On X11 it is the startup notification id
+    /// (`DESKTOP_STARTUP_ID`), whose time lets the next window activated take the focus. Replaces
+    /// a token not used yet; does nothing on other platforms.
     pub fn set_activation_token(&self, token: String) {
         self.platform.set_activation_token(token);
     }

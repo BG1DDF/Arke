@@ -1,18 +1,19 @@
-Arke: two Linux-only additions to `Platform` and `App`, with defaults that do nothing elsewhere. The clipboard in named MIME types: write several types at once, list the types on offer and read one, and a counter that changes with the clipboard's content (file managers exchange files as `x-special/gnome-copied-files` and `text/uri-list`, which `ClipboardItem` can't carry). And `set_activation_token`: the XDG activation token another process passed on, for the next window opened or activated to take focus with under Wayland.
+Arke: two Linux-only additions to `Platform` and `App`, with defaults that do nothing elsewhere. The clipboard in named MIME types: write several types at once, list the types on offer and read one, and a counter that changes with the clipboard's content (file managers exchange files as `x-special/gnome-copied-files` and `text/uri-list`, which `ClipboardItem` can't carry). And `set_activation_token`: the XDG activation token another process passed on, for the next window opened or activated to take focus with under Wayland (and the startup id under X11).
 
 diff --git a/src/app.rs b/src/app.rs
-index b3f405f87c6f51394038249f0add080455265793..37d907dc85aec08dbec6196c9322c2191dfb2e01 100644
+index b3f405f87c6f51394038249f0add080455265793..4488b0631d78366abe6e9b5d774c10c6399c6ec7 100644
 --- a/src/app.rs
 +++ b/src/app.rs
-@@ -1385,6 +1385,15 @@ impl App {
+@@ -1385,6 +1385,16 @@ impl App {
          self.platform.graphical_environment()
      }
  
 +    /// Arke: an activation token another process passed on (on Linux, the
 +    /// `XDG_ACTIVATION_TOKEN` a launcher gave the process that asked this one for a window), for
 +    /// the next window opened or activated to take focus with. On Wayland a window can't take
-+    /// focus without one from a recent user action. Replaces a token not used yet; does nothing
-+    /// on other platforms, and on X11.
++    /// focus without one from a recent user action. On X11 it is the startup notification id
++    /// (`DESKTOP_STARTUP_ID`), whose time lets the next window activated take the focus. Replaces
++    /// a token not used yet; does nothing on other platforms.
 +    pub fn set_activation_token(&self, token: String) {
 +        self.platform.set_activation_token(token);
 +    }
@@ -20,7 +21,7 @@ index b3f405f87c6f51394038249f0add080455265793..37d907dc85aec08dbec6196c9322c219
      /// Arke: hides the mouse cursor until it moves over one of the app's windows again (a video
      /// player's controls fading out in fullscreen take the pointer with them).
      pub fn hide_cursor_until_mouse_moves(&self) {
-@@ -1993,6 +2002,34 @@ impl App {
+@@ -1993,6 +2003,34 @@ impl App {
          self.platform.write_to_primary(item)
      }
  

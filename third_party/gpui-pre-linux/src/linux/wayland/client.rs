@@ -85,7 +85,7 @@ use xkbcommon::xkb::{self, KEYMAP_COMPILE_NO_FLAGS, Keycode};
 
 use super::{
     display::{WaylandDisplay, refresh_interval_from_millihertz},
-    window::{ImeInput, WaylandWindowStatePtr},
+    window::{ImeInput, WaylandWindowStatePtr, preedit_selection},
 };
 
 use crate::linux::{
@@ -416,7 +416,12 @@ pub(crate) struct WaylandClientState {
     primary_selection: Option<zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1>,
     text_input: Option<zwp_text_input_v3::ZwpTextInputV3>,
     pre_edit_text: Option<String>,
-    ime_pre_edit: Option<String>,
+    /// What the input method sent since its last `done`, applied at the next one: the text being
+    /// composed (with the selection in it, UTF-16), the text to commit, and the bytes to delete
+    /// before and after the caret.
+    ime_pre_edit: Option<(String, Option<std::ops::Range<usize>>)>,
+    ime_commit: Option<String>,
+    ime_delete_surrounding: Option<(u32, u32)>,
     composing: bool,
     last_ime_cursor_rectangle: Option<ImeCursorRectangle>,
     // Surface to Window mapping
@@ -568,6 +573,26 @@ pub(crate) struct ExternalDrag {
     source: wl_data_source::WlDataSource,
     bytes: Vec<u8>,
     window: WaylandWindowStatePtr,
+    /// Arke: what the text types get (the paths, one a line) in a drag of files out
+    /// (`start_file_drag_out`); empty in the upstream drag, which offers no text.
+    text: Vec<u8>,
+    /// Arke: told how a drag of files out ended.
+    done: Option<Box<dyn FnOnce(gpui::FileDragOutcome)>>,
+    /// Arke: the action the compositor last settled on for the drag (`wl_data_source.action`).
+    action: Option<DndAction>,
+}
+
+/// Arke: what a drag of files out came to, from how it ended and the action the compositor
+/// last settled on. A finished drop with no action (or "ask", settled by a menu in the target)
+/// counts as a copy: the files are still here either way.
+fn file_drag_outcome(finished: bool, action: Option<DndAction>) -> gpui::FileDragOutcome {
+    if !finished {
+        return gpui::FileDragOutcome::Cancelled;
+    }
+    match action {
+        Some(action) if action.contains(DndAction::Move) => gpui::FileDragOutcome::Moved,
+        _ => gpui::FileDragOutcome::Copied,
+    }
 }
 
 fn file_uri_list(paths: &FileDragPaths) -> String {
@@ -760,6 +785,68 @@ impl WaylandClientStatePtr {
             source,
             bytes: uri_list.into_bytes(),
             window,
+            text: Vec::new(),
+            done: None,
+            action: None,
+        });
+        true
+    }
+
+    /// Arke: starts a drag of `paths` out of `surface` into other programs
+    /// (`PlatformWindow::start_file_drag_out`): a data source offering them as `text/uri-list`
+    /// and as text, with the actions asked for (Wayland has no link), started from the press
+    /// that began the drag. The compositor runs the drag from here, Escape included; the data
+    /// source's events say how it ends.
+    pub fn start_file_drag_out(
+        &self,
+        surface: &wl_surface::WlSurface,
+        paths: &[PathBuf],
+        actions: gpui::FileDragActions,
+        done: Box<dyn FnOnce(gpui::FileDragOutcome)>,
+    ) -> bool {
+        let client = self.get_client();
+        let mut state = client.borrow_mut();
+        if state.external_drag.is_some() {
+            return false;
+        }
+        let Some(window) = get_window(&mut state, &surface.id()) else {
+            return false;
+        };
+        let (Some(data_device_manager), Some(data_device)) = (
+            state.globals.data_device_manager.as_ref(),
+            state.data_device.as_ref(),
+        ) else {
+            return false;
+        };
+        let mut dnd_actions = DndAction::empty();
+        if actions.copy {
+            dnd_actions |= DndAction::Copy;
+        }
+        if actions.moves {
+            dnd_actions |= DndAction::Move;
+        }
+        let uri_list = crate::linux::file_drag::uri_list(paths);
+        if uri_list.is_empty() || dnd_actions.is_empty() {
+            return false;
+        }
+
+        let serial = state.serial_tracker.get(SerialKind::MousePress);
+        let source =
+            data_device_manager.create_data_source(&state.globals.qh, DataSourceKind::Drag);
+        source.offer(FILE_LIST_MIME_TYPE.to_string());
+        for mime_type in TEXT_MIME_TYPES {
+            source.offer(mime_type.to_string());
+        }
+        source.set_actions(dnd_actions);
+        data_device.start_drag(Some(&source), surface, None, serial.as_raw());
+
+        state.external_drag = Some(ExternalDrag {
+            source,
+            bytes: uri_list.into_bytes(),
+            window,
+            text: crate::linux::file_drag::text_list(paths).into_bytes(),
+            done: Some(done),
+            action: None,
         });
         true
     }
@@ -795,6 +882,10 @@ impl WaylandClientStatePtr {
         let mut state = client.borrow_mut();
         state.ime_enabled = Some(false);
         state.composing = false;
+        // What came for a `done` that won't come now.
+        state.ime_pre_edit = None;
+        state.ime_commit = None;
+        state.ime_delete_surrounding = None;
         if let Some(text_input) = &state.text_input {
             text_input.disable();
             text_input.commit();
@@ -1146,6 +1237,8 @@ impl WaylandConnection {
             text_input: None,
             pre_edit_text: None,
             ime_pre_edit: None,
+            ime_commit: None,
+            ime_delete_surrounding: None,
             composing: false,
             last_ime_cursor_rectangle: None,
             outputs: HashMap::default(),
@@ -2134,6 +2227,8 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
                 if let Some(text_input) = state.text_input.take() {
                     text_input.destroy();
                     state.ime_pre_edit = None;
+                    state.ime_commit = None;
+                    state.ime_delete_surrounding = None;
                     state.composing = false;
                 }
 
@@ -2328,7 +2423,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                                     let pre_edit =
                                         state.pre_edit_text.clone().unwrap_or(String::default());
                                     drop(state);
-                                    focused_window.handle_ime(ImeInput::SetMarkedText(pre_edit));
+                                    focused_window
+                                        .handle_ime(ImeInput::SetMarkedText(pre_edit, None));
                                     state = client.borrow_mut();
                                 }
 
@@ -2349,7 +2445,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                                     }
                                     if let Some(current_key) = new_pre_edit {
                                         focused_window
-                                            .handle_ime(ImeInput::SetMarkedText(current_key));
+                                            .handle_ime(ImeInput::SetMarkedText(current_key, None));
                                     }
                                     compose.feed(keysym);
                                     state = client.borrow_mut();
@@ -2447,13 +2543,48 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
                 drop(state);
                 this.disable_ime();
             }
+            // Commit, preedit and deletion wait for `done`, which applies them in the order the
+            // protocol sets.
             zwp_text_input_v3::Event::CommitString { text } => {
-                state.composing = false;
+                state.ime_commit = text.filter(|text| !text.is_empty());
+            }
+            zwp_text_input_v3::Event::PreeditString {
+                text,
+                cursor_begin,
+                cursor_end,
+            } => {
+                state.ime_pre_edit = text.filter(|text| !text.is_empty()).map(|text| {
+                    let selection = preedit_selection(&text, cursor_begin, cursor_end);
+                    (text, selection)
+                });
+            }
+            zwp_text_input_v3::Event::DeleteSurroundingText {
+                before_length,
+                after_length,
+            } => {
+                state.ime_delete_surrounding = Some((before_length, after_length));
+            }
+            zwp_text_input_v3::Event::Done { serial } => {
+                let last_serial = state.serial_tracker.get(SerialKind::InputMethod);
+                state.serial_tracker.update(SerialKind::InputMethod, serial);
+                let pre_edit = state.ime_pre_edit.take();
+                let commit = state.ime_commit.take();
+                let delete_surrounding = state.ime_delete_surrounding.take();
                 let Some(window) = state.keyboard_focused_window.clone() else {
                     return;
                 };
 
-                if let Some(commit_text) = text {
+                // 1. The old composition goes and 2. the text around the caret is deleted.
+                if let Some((before, after)) = delete_surrounding
+                    && (before > 0 || after > 0)
+                {
+                    drop(state);
+                    window.handle_ime(ImeInput::DeleteSurroundingText { before, after });
+                    state = client.borrow_mut();
+                }
+                // 3. The commit replaces what is left of the old composition.
+                if let Some(commit_text) = commit {
+                    state.composing = false;
                     drop(state);
                     // IBus Intercepts keys like `a`, `b`, but those keys are needed for vim mode.
                     // We should only send ASCII characters to Zed, otherwise a user could remap a letter like `か` or `相`.
@@ -2470,22 +2601,14 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
                     } else {
                         window.handle_ime(ImeInput::InsertText(commit_text));
                     }
+                    state = client.borrow_mut();
                 }
-            }
-            zwp_text_input_v3::Event::PreeditString { text, .. } => {
-                state.composing = true;
-                state.ime_pre_edit = text;
-            }
-            zwp_text_input_v3::Event::Done { serial } => {
-                let last_serial = state.serial_tracker.get(SerialKind::InputMethod);
-                state.serial_tracker.update(SerialKind::InputMethod, serial);
-                let Some(window) = state.keyboard_focused_window.clone() else {
-                    return;
-                };
 
-                if let Some(text) = state.ime_pre_edit.take() {
+                // 5. and 6. The new composition, with its cursor.
+                if let Some((text, selection)) = pre_edit {
+                    state.composing = true;
                     drop(state);
-                    window.handle_ime(ImeInput::SetMarkedText(text));
+                    window.handle_ime(ImeInput::SetMarkedText(text, selection));
                     if let Some(area) = window.get_ime_area() {
                         let mut state = client.borrow_mut();
                         set_ime_cursor_rectangle_after_done(
@@ -3210,16 +3333,32 @@ impl Dispatch<wl_data_source::WlDataSource, DataSourceKind> for WaylandClientSta
             (DataSourceKind::Clipboard, wl_data_source::Event::Cancelled) => {
                 data_source.destroy();
             }
-            (DataSourceKind::Drag, wl_data_source::Event::Send { fd, .. }) => {
+            (DataSourceKind::Drag, wl_data_source::Event::Send { mime_type, fd }) => {
                 let Some(external_drag) = state.external_drag.as_ref() else {
                     return;
                 };
-                let bytes = external_drag.bytes.clone();
+                // Arke: the text types get the paths as text, when the drag has them.
+                let bytes = if mime_type != FILE_LIST_MIME_TYPE && !external_drag.text.is_empty() {
+                    external_drag.text.clone()
+                } else {
+                    external_drag.bytes.clone()
+                };
                 state.clipboard.send_bytes(fd, bytes);
+            }
+            // Arke: the latest action is the one a finished drop did.
+            (
+                DataSourceKind::Drag,
+                wl_data_source::Event::Action {
+                    dnd_action: WEnum::Value(action),
+                },
+            ) => {
+                if let Some(external_drag) = state.external_drag.as_mut() {
+                    external_drag.action = Some(action);
+                }
             }
             (
                 DataSourceKind::Drag,
-                wl_data_source::Event::DndFinished | wl_data_source::Event::Cancelled,
+                event @ (wl_data_source::Event::DndFinished | wl_data_source::Event::Cancelled),
             ) => {
                 let Some(external_drag) = state.external_drag.take() else {
                     return;
@@ -3229,6 +3368,11 @@ impl Dispatch<wl_data_source::WlDataSource, DataSourceKind> for WaylandClientSta
                 let input = PlatformInput::FileDrop(FileDropEvent::Ended);
                 drop(state);
                 external_drag.window.handle_input(input);
+                // Arke: then tell whoever started a drag of files out how it ended.
+                if let Some(done) = external_drag.done {
+                    let finished = matches!(event, wl_data_source::Event::DndFinished);
+                    done(file_drag_outcome(finished, external_drag.action));
+                }
             }
             _ => {}
         }

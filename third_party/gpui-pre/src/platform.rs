@@ -1510,6 +1510,18 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn start_external_drag(&self, _payload: &ExternalDragPayload) -> bool {
         false
     }
+    /// Arke: starts the system's drag and drop of `paths` from this window, while the button
+    /// that pressed in it is still down (the drag left the window). `done` is called once, from
+    /// the window's event loop, with how the drag ended. `false`: no drag started (the system
+    /// has none here, or turned it down), and `done` is dropped without being called.
+    fn start_file_drag_out(
+        &self,
+        _paths: &[PathBuf],
+        _actions: crate::FileDragActions,
+        _done: Box<dyn FnOnce(crate::FileDragOutcome)>,
+    ) -> bool {
+        false
+    }
     fn start_window_resize(&self, _edge: ResizeEdge) {}
     fn set_exclusive_zone(&self, _zone: Pixels) {}
     #[cfg(all(target_os = "linux", feature = "wayland"))]

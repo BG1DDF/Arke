@@ -3464,6 +3464,31 @@ impl Window {
         self.platform_window.start_window_move()
     }
 
+    /// Arke: hands the active drag over to the system's drag and drop as a drag of `paths` into
+    /// other programs, offering them `actions`. Call while the button that started the drag is
+    /// still down, once it has left the window. The active drag is kept aside meanwhile: it comes
+    /// back if the system's drag returns over this window (so a drop there is the app's own), and
+    /// ends with the system's drag. `done` is called once, with how it ended. `false`: the system
+    /// has no such drag here or turned it down; the active drag is left as it was and `done`
+    /// is never called.
+    pub fn start_file_drag_out(
+        &mut self,
+        paths: &[std::path::PathBuf],
+        actions: crate::FileDragActions,
+        done: impl FnOnce(crate::FileDragOutcome) + 'static,
+        cx: &mut App,
+    ) -> bool {
+        if !self
+            .platform_window
+            .start_file_drag_out(paths, actions, Box::new(done))
+        {
+            return false;
+        }
+        cx.hand_active_drag_to_platform(self.handle.window_id());
+        self.refresh();
+        true
+    }
+
     /// When using client side decorations, set this to the width of the invisible decorations (Wayland and X11)
     pub fn set_client_inset(&mut self, inset: Pixels) {
         self.client_inset = Some(inset);

@@ -105,12 +105,33 @@ and `wayland` features, unchanged except for:
 - Activation tokens passed on by another process (`src/linux/platform.rs`
   `set_activation_token`, `src/linux/display_connection.rs`, `src/linux/wayland/client.rs`
   `WaylandConnection::set_activation_token`, `WaylandClientStatePtr::take_activation_token`;
-  `src/linux/wayland/window.rs` `activate`; a no-op on X11 in `src/linux/x11/client.rs`). Upstream
+  `src/linux/wayland/window.rs` `activate`). Upstream
   uses only the token the process was started with, for its first window. The resident Arke
   opens windows for later launches, which pass on their `XDG_ACTIVATION_TOKEN`: kept as the
   startup token is, the next toplevel window opened takes focus with it, or `activate` uses it
   instead of asking for a token of its own, which the compositor grants no focus without a recent
   press.
+- X11 windows get `WM_CLASS` from `WindowParams::app_id` when they are made
+  (`src/linux/x11/window.rs` `X11WindowState::new`), not only from `set_app_id` once they exist,
+  so the dock and the application menu match even the first window to Arke's desktop entry.
+- X11 activation (`src/linux/x11/client.rs` `set_activation_token`, `take_activation_token`;
+  `src/linux/x11/window.rs` `activate`, `_NET_WM_USER_TIME`). The startup id a later launch
+  passes on (`DESKTOP_STARTUP_ID`) is kept, and the next window activated takes the focus with
+  its time; `activate` asks the window manager through `_NET_ACTIVE_WINDOW` (upstream only raised
+  the window, which a window manager with focus stealing prevention leaves behind).
+- Input methods follow the text field (`src/linux/x11/xim_handler.rs`, `src/linux/x11/client.rs`,
+  `src/linux/x11/window.rs` `sync_xim`; `src/linux/wayland/client.rs`,
+  `src/linux/wayland/window.rs`). X11: the XIM input context has focus only while a text field
+  has the keyboard, composition is dropped when the field loses the keyboard, and the candidate window moves to the
+  caret after the frame that laid the field out. Wayland (text-input-v3): preedit, commit and
+  `delete_surrounding_text` wait for `done` and are applied in the protocol's order, the preedit
+  keeps its cursor, and the cursor rectangle follows the caret after the next frame.
+- Dragging files out to other programs (`src/linux/file_drag.rs`; Wayland
+  `src/linux/wayland/client.rs`, `src/linux/wayland/window.rs` `start_file_drag_out`: a
+  `wl_data_source` with `text/uri-list` and text, copy and/or move, from the press serial; X11
+  `src/linux/x11/drag_out.rs`: an XDND source with a pointer and keyboard grab, `XdndProxy`,
+  timeouts, `XdndActionList` and Escape to cancel). Upstream could only take drops. The X11 drop
+  target also reads all of `XDND_DATA` (upstream cut it at 4 KiB).
 
 ## gpui-pre-wgpu 0.3.14
 
@@ -688,6 +709,10 @@ With them, tests read what a screen reader is given through `Window::debug_a11y_
 - `src/app.rs` `App::set_activation_token` and `src/platform.rs` `Platform::set_activation_token`
   (a no-op by default): hands the platform an activation token another process passed on, for
   the next window opened or activated to take focus with (see gpui-pre-linux).
+- Dragging files out to other programs (`src/interactive.rs` `FileDragActions`,
+  `FileDragOutcome`; `src/platform.rs` `PlatformWindow::start_file_drag_out`, no drag by default;
+  `src/window.rs` `Window::start_file_drag_out`): starts the system's drag and keeps the app's
+  own drag aside, so it comes back when the system's drag returns over the window.
 
 The `examples`, `tests` and `benches` folders and their
 `Cargo.toml` entries are left out. Offered upstream; drop this copy once a gpui-pre has it.
