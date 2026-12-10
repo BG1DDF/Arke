@@ -512,6 +512,22 @@ fn dragging_homes_search_box_moves_the_window(cx: &mut TestAppContext) {
     assert!(page_searching(cx, &ws), "the click enters the search");
 }
 
+/// Settings' search box in the window's title row moves the window when dragged too; once it is
+/// being typed in, a drag there doesn't.
+#[gpui::test]
+fn dragging_settings_search_box_moves_the_window(cx: &mut TestAppContext) {
+    let (_ws, _view, cx) = open(cx, 1500.);
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    settle(cx);
+    drag_by(cx, "settings-search", 20.);
+    assert_eq!(cx.window_moves(), 1);
+    drag_by(cx, "settings-search", 3.);
+    cx.simulate_input("theme");
+    settle(cx);
+    drag_by(cx, "settings-search", -20.);
+    assert_eq!(cx.window_moves(), 1, "typing, a drag selects text");
+}
+
 /// With the tabs in the title bar the pages' search box is in the paper, not the window's title
 /// row: a drag on it doesn't move the window.
 #[gpui::test]
