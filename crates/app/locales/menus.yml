@@ -1736,6 +1736,20 @@ access.reveal:
   ru: "З"
   fr: "X"
   ko: "X"
+# access.reveal on Linux, where the row names the desktop's file manager: a letter of those words
+# that no other row of the file menus has. English, German and French have none left and keep
+# File Explorer's X after the text, as "Add to favorites" keeps its Q.
+access.reveal_linux:
+  en: "X"
+  zh-TW: "X"
+  zh-CN: "X"
+  de: "X"
+  es: "O"
+  pt-BR: "O"
+  ja: "X"
+  ru: "З"
+  fr: "X"
+  ko: "X"
 access.props:
   en: "R"
   zh-TW: "R"
@@ -1900,6 +1914,18 @@ access.open_explorer:
   ja: "X"
   ru: "П"
   fr: "X"
+  ko: "X"
+# access.open_explorer on Linux, as access.reveal_linux.
+access.open_explorer_linux:
+  en: "F"
+  zh-TW: "X"
+  zh-CN: "X"
+  de: "I"
+  es: "G"
+  pt-BR: "N"
+  ja: "X"
+  ru: "Ы"
+  fr: "H"
   ko: "X"
 access.view:
   en: "V"
