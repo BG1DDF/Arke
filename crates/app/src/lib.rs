@@ -186,6 +186,9 @@ const INDEXD_ARG: &str = "--indexd";
 pub fn run() -> std::process::ExitCode {
     text_input::set_edit_labels(edit_label);
     let args = text_args();
+    if args.get(1).map(String::as_str) == Some(cli::VERSION_ARG) {
+        return cli::print_version();
+    }
     #[cfg(windows)]
     if args.get(1).map(String::as_str) == Some(INDEXD_ARG) {
         return arke_indexd::cli::run(args[2..].to_vec(), Some(INDEXD_ARG));

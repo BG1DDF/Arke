@@ -43,6 +43,29 @@ pub(crate) struct Args {
     pub(crate) embedding: bool,
 }
 
+/// `arke --version`: prints the version (and commit) and exits, starting nothing else. What the
+/// packaging tests run to see that the program starts on a system.
+pub(crate) const VERSION_ARG: &str = "--version";
+
+/// What [`VERSION_ARG`] does: `arke 0.12.2 (1a2b3c4d)`.
+pub(crate) fn print_version() -> std::process::ExitCode {
+    // A GUI program has no console of its own: write to the one it was started from.
+    crate::bench_index::console::attach();
+    crate::bench_index::console::stdout(&version_line(
+        crate::build_info::VERSION,
+        crate::build_info::COMMIT,
+    ));
+    std::process::ExitCode::SUCCESS
+}
+
+fn version_line(version: &str, commit: &str) -> String {
+    if commit.is_empty() {
+        format!("arke {version}\n")
+    } else {
+        format!("arke {version} ({commit})\n")
+    }
+}
+
 pub(crate) fn parse_args() -> Args {
     parse_args_from(std::env::args_os().skip(1))
 }
@@ -232,6 +255,15 @@ mod arg_tests {
         let args = parse(&[RELAUNCHED_ARG, r"D:\work", "--new-window"]);
         assert_eq!(args.path, Some(PathBuf::from(r"D:\work")));
         assert!(args.new_window);
+    }
+
+    #[test]
+    fn the_version_line_names_the_commit_when_known() {
+        assert_eq!(
+            version_line("0.12.2", "1a2b3c4d"),
+            "arke 0.12.2 (1a2b3c4d)\n"
+        );
+        assert_eq!(version_line("0.13.0-rc.1", ""), "arke 0.13.0-rc.1\n");
     }
 
     #[test]

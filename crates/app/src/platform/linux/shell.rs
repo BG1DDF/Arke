@@ -67,6 +67,26 @@ fn entry_words() -> Vec<desktop_entry::Words> {
     words
 }
 
+/// `arke --desktop-entry`: prints Arke's application menu entry for the program on the `PATH`
+/// (`Exec=arke`), in every language Arke has, and exits. The release tarball and the
+/// distribution packages ship it (`packaging/linux/bundle.sh`), so it says what the entry Arke
+/// writes itself says.
+pub(crate) const DESKTOP_ENTRY_ARG: &str = "--desktop-entry";
+
+/// What [`DESKTOP_ENTRY_ARG`] does.
+pub(crate) fn print_desktop_entry() -> std::process::ExitCode {
+    match desktop_entry::menu_entry(Path::new("arke"), &entry_words()) {
+        Ok(text) => {
+            crate::bench_index::console::stdout(&text);
+            std::process::ExitCode::SUCCESS
+        }
+        Err(err) => {
+            crate::bench_index::console::stderr(&format!("arke: {err}\n"));
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
 /// The home folder and the user's own folders that exist, as places.
 fn folder_places(home: &Path) -> Vec<Place> {
     let label = home.file_name().map_or_else(

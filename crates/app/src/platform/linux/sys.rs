@@ -7,6 +7,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub(crate) use super::super::unported::sys::*;
 pub(crate) use arke_platform::linux::locale::{system_display_locale, ui_locale, user_locale_name};
 
+/// Linux's one-shot helpers: `arke --desktop-entry` ([`super::shell::DESKTOP_ENTRY_ARG`]).
+pub(crate) fn run_helper(args: &[String]) -> Option<std::process::ExitCode> {
+    (args.get(1).map(String::as_str) == Some(super::shell::DESKTOP_ENTRY_ARG))
+        .then(super::shell::print_desktop_entry)
+}
+
 /// Tests: sets a file's or folder's access and change times to `when` (Linux keeps no creation
 /// time one can set).
 #[cfg(test)]
