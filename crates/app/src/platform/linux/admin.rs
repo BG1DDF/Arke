@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arke_core::failure::FailReason;
 use arke_platform::linux::admin::{self, FromHelper, ToHelper};
@@ -42,6 +42,10 @@ const PKEXEC: [&str; 3] = ["/usr/bin/pkexec", "/bin/pkexec", "/run/wrappers/bin/
 const POLL: Duration = Duration::from_millis(100);
 /// The most of `pkexec`'s and the helper's error output kept, for telling why it ended.
 const ERRORS_KEPT: usize = 16 * 1024;
+/// How long a cancelled helper has to stop before Arke stops waiting for it. It stops before
+/// its next item, but an item can hang (a share mounted inside a folder that stopped answering)
+/// and the user can't stop a process of root's.
+const ABANDON_AFTER: Duration = Duration::from_secs(30);
 
 fn pkexec() -> Option<&'static Path> {
     PKEXEC.iter().map(Path::new).find(|p| p.is_file())
@@ -81,19 +85,26 @@ pub(super) fn helper(args: &[String]) -> Option<ExitCode> {
 
 /// Whether an operation on `paths` refused for lack of permission could go through as root:
 /// Arke isn't root already, the system has `pkexec`, and the paths are on this machine's own
-/// disks (a share has permissions of its own, and root can't see into the user's FUSE mounts,
-/// such as GVfs's). Reads only `/proc/self/mountinfo` and looks for `pkexec`.
+/// disks, with no share or FUSE mount inside them either (a share has permissions of its own,
+/// root can't see into the user's FUSE mounts, such as GVfs's, and one that stops answering
+/// would hang a helper the user can't stop). Reads only `/proc/self/mountinfo` and looks for
+/// `pkexec`.
 pub(super) fn can_elevate(paths: &[PathBuf]) -> bool {
     if admin::is_root() || pkexec().is_none() {
         return false;
     }
     let all = mounts::mounts();
     paths.iter().all(|path| {
-        path.is_absolute()
-            && !arke_core::remote::is_remote(path)
-            && mounts::mount_of(&all, path)
-                .is_none_or(|m| !m.is_network() && !m.fs_type.starts_with("fuse."))
+        path.is_absolute() && !arke_core::remote::is_remote(path) && on_local_disks(path, &all)
     })
+}
+
+/// Whether `path`, and everything mounted inside it, is on this machine's own disks: no share
+/// and no FUSE mount, among `all`.
+fn on_local_disks(path: &Path, all: &[mounts::Mount]) -> bool {
+    let remote = |m: &mounts::Mount| m.is_network() || m.fs_type.starts_with("fuse.");
+    mounts::mount_of(all, path).is_none_or(|m| !remote(m))
+        && !all.iter().any(|m| m.point.starts_with(path) && remote(m))
 }
 
 /// Runs `op` as root: `pkexec` asks for permission, then the helper runs it, its progress going
@@ -133,16 +144,17 @@ pub(super) fn run(op: &SettledOp, progress: &Arc<OpProgress>) -> Result<OpOutcom
         .arg("--disable-internal-agent")
         .arg(std::env::current_exe()?)
         .arg(admin::HELPER_ARG);
-    run_with(command, request, progress)
+    run_with(command, request, progress, ABANDON_AFTER)
 }
 
 /// Runs `request` in the helper `command` starts (`pkexec` and Arke's program, or a test's
 /// stand-in): waits for it to say it runs, sends the request and the cancel, passes progress on
-/// and returns how it ended.
+/// and returns how it ended. Once cancelled, it waits `abandon_after` for the helper to stop.
 fn run_with(
     mut command: Command,
     request: admin::Request,
     progress: &Arc<OpProgress>,
+    abandon_after: Duration,
 ) -> Result<OpOutcome, ShellError> {
     command
         .stdin(Stdio::piped())
@@ -197,18 +209,22 @@ fn run_with(
     }
     progress.approved.store(true, Ordering::Relaxed);
     send(&mut stdin, &ToHelper::Run(Box::new(request)));
-    let mut cancel_sent = false;
+    let mut cancelled_at = None;
     let outcome = loop {
         match reports.recv_timeout(POLL) {
             Ok(FromHelper::Progress(now)) => now.store(progress),
             Ok(FromHelper::Done(outcome)) => break Some(outcome),
             Ok(FromHelper::Ready) => {}
-            Err(flume::RecvTimeoutError::Timeout) => {
-                if !cancel_sent && progress.cancel.load(Ordering::Relaxed) {
-                    cancel_sent = true;
+            Err(flume::RecvTimeoutError::Timeout) => match cancelled_at {
+                None if progress.cancel.load(Ordering::Relaxed) => {
+                    cancelled_at = Some(Instant::now());
                     send(&mut stdin, &ToHelper::Cancel);
                 }
-            }
+                Some(at) if at.elapsed() >= abandon_after => {
+                    return Err(abandon(child, stdin));
+                }
+                _ => {}
+            },
             Err(flume::RecvTimeoutError::Disconnected) => break None,
         }
     };
@@ -222,6 +238,24 @@ fn run_with(
         log::warn!("admin: the helper ended without saying how: {status:?}");
         Err(io::Error::other(t!("ops.crashed").into_owned()).into())
     }
+}
+
+/// Stops waiting for a helper that didn't stop when cancelled: it runs as root, so Arke can't
+/// end it. Its input is closed (it stops once its item lets it), and a thread waits for it to
+/// end, so it doesn't stay a zombie. The job ends, saying the operation may still finish.
+fn abandon(mut child: std::process::Child, stdin: std::process::ChildStdin) -> ShellError {
+    log::warn!("admin: the helper didn't stop when cancelled: no longer waited for");
+    drop(stdin);
+    let reaped = std::thread::Builder::new()
+        .name("admin-abandoned".into())
+        .spawn(move || {
+            let status = child.wait();
+            log::info!("admin: the abandoned helper ended: {status:?}");
+        });
+    if let Err(error) = reaped {
+        log::warn!("admin: nothing waits for the abandoned helper: {error}");
+    }
+    io::Error::other(t!("elevate.abandoned").into_owned()).into()
 }
 
 /// Sends `message` to the helper; one that doesn't get there is logged, the helper's end (or
@@ -361,7 +395,8 @@ mod tests {
     fn run_in_helper(op: SettledOp) -> (Result<OpOutcome, ShellError>, Arc<OpProgress>) {
         let progress = Arc::new(OpProgress::default());
         let request = admin::request(&op, "into itself").unwrap();
-        (run_with(helper_command(), request, &progress), progress)
+        let result = run_with(helper_command(), request, &progress, ABANDON_AFTER);
+        (result, progress)
     }
 
     /// A folder only the user may change, whatever their umask: the helper trusts it.
@@ -502,7 +537,12 @@ mod tests {
         ];
         for (code, says) in declined {
             let progress = Arc::new(OpProgress::default());
-            let result = run_with(pkexec_ending(code, says), request(), &progress);
+            let result = run_with(
+                pkexec_ending(code, says),
+                request(),
+                &progress,
+                ABANDON_AFTER,
+            );
             assert!(
                 matches!(result, Ok(OpOutcome::Cancelled)),
                 "{code}: {result:?}"
@@ -516,7 +556,7 @@ mod tests {
             127,
             "Error executing command as another user: No authentication agent found.",
         );
-        let result = run_with(no_agent, request(), &progress);
+        let result = run_with(no_agent, request(), &progress, ABANDON_AFTER);
         assert!(
             matches!(result, Err(ShellError::NoAdminPrompt)),
             "{result:?}"
@@ -524,14 +564,14 @@ mod tests {
         assert!(!progress.refused.load(Ordering::Relaxed));
 
         let missing = Command::new("/nonexistent/pkexec");
-        let result = run_with(missing, request(), &progress);
+        let result = run_with(missing, request(), &progress, ABANDON_AFTER);
         assert!(
             matches!(result, Err(ShellError::NoAdminPrompt)),
             "{result:?}"
         );
 
         let crashed = pkexec_ending(1, "something else");
-        let result = run_with(crashed, request(), &progress);
+        let result = run_with(crashed, request(), &progress, ABANDON_AFTER);
         assert!(matches!(result, Err(ShellError::Io(_))), "{result:?}");
         assert!(!progress.refused.load(Ordering::Relaxed));
     }
@@ -553,10 +593,38 @@ mod tests {
         )
         .unwrap();
         let started = std::time::Instant::now();
-        let result = run_with(asking, request, &progress);
+        let result = run_with(asking, request, &progress, ABANDON_AFTER);
         assert!(matches!(result, Ok(OpOutcome::Cancelled)), "{result:?}");
         assert!(!progress.refused.load(Ordering::Relaxed));
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A helper that doesn't stop when cancelled (stuck on an item) is waited for a while,
+    /// then no longer: the job ends, saying the operation may still finish.
+    #[test]
+    fn a_helper_that_ignores_the_cancel_is_abandoned() {
+        let progress = Arc::new(OpProgress::default());
+        progress.cancel.store(true, Ordering::Relaxed);
+        let mut stuck = Command::new("/bin/sh");
+        stuck.args(["-c", "echo '\"ready\"'; exec sleep 5"]);
+        let request = admin::request(
+            &SettledOp::plain(FileOp::NewFolder {
+                parent: PathBuf::from("/opt"),
+                name: "x".into(),
+            }),
+            "",
+        )
+        .unwrap();
+        let started = std::time::Instant::now();
+        let result = run_with(stuck, request, &progress, Duration::from_millis(300));
+        assert!(progress.approved.load(Ordering::Relaxed), "it said it runs");
+        match result {
+            Err(ShellError::Io(error)) => {
+                assert_eq!(error.to_string(), t!("elevate.abandoned"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(started.elapsed() < Duration::from_secs(4), "not waited out");
     }
 
     /// A delete to the trash never asks: there is no trash for root, so its items come back as
@@ -587,5 +655,29 @@ mod tests {
         if pkexec().is_some() && !admin::is_root() {
             assert!(can_elevate(&[PathBuf::from("/usr/local")]));
         }
+
+        let mount = |point: &str, fs_type: &str| mounts::Mount {
+            point: PathBuf::from(point),
+            fs_type: fs_type.into(),
+            source: String::new(),
+            options: Vec::new(),
+        };
+        let all = [
+            mount("/", "ext4"),
+            mount("/srv/chroot/nas", "nfs4"),
+            mount("/srv/mine/sshfs", "fuse.sshfs"),
+            mount("/srv/disk", "xfs"),
+        ];
+        assert!(on_local_disks(Path::new("/srv/disk/a"), &all));
+        assert!(on_local_disks(Path::new("/srv/chroot/etc"), &all));
+        assert!(
+            !on_local_disks(Path::new("/srv/chroot"), &all),
+            "a share inside"
+        );
+        assert!(
+            !on_local_disks(Path::new("/srv/chroot/nas/x"), &all),
+            "on a share"
+        );
+        assert!(!on_local_disks(Path::new("/srv"), &all), "FUSE inside");
     }
 }
