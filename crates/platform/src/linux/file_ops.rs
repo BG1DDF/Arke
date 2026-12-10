@@ -18,6 +18,10 @@
 //!   again ([`Src`], [`Run::remove_in`]), and no link is followed: a folder swapped for a link
 //!   while the operation runs can't send a read or a delete somewhere else. That matters most
 //!   where the operation runs as administrator (`admin.rs`), in folders others can write to.
+//! - A delete for good never goes into another file system mounted inside an item (nor deletes
+//!   a mount point's contents as an item): a bind-mounted `/home` in an old chroot, or a disk
+//!   mounted in a folder, isn't the folder's to delete, unlike `rm -r`. It is reported, and the
+//!   rest goes. A copy run as root stays on its items' file systems too ([`Rules`]).
 
 use std::collections::HashSet;
 use std::ffi::{CStr, CString, OsStr, OsString};
@@ -81,21 +85,28 @@ pub struct Rules {
     pub file_mode: u32,
     /// The same for a copied folder (the sticky bit is the only special one kept).
     pub folder_mode: u32,
+    /// Whether a copy goes on into a folder that is another file system mounted inside the one
+    /// copied (`cp -r` does). A delete never does ([`Run::remove_in`]).
+    pub cross_mounts: bool,
 }
 
 impl Rules {
     /// The user's own operations: a copy keeps its source's permissions (never set-id), as
-    /// `cp -p` and the desktop's file managers do.
+    /// `cp -p` and the desktop's file managers do, and copies what is mounted inside it.
     pub const USER: Self = Self {
         file_mode: 0o777,
         folder_mode: 0o1777,
+        cross_mounts: true,
     };
     /// Run as root: a copy belongs to root, so nobody else may write to it, whatever its source
     /// allowed (a world-writable file from a USB stick or `/tmp`, copied into `/etc`, would
     /// otherwise let anyone change a file root trusts). The umask the helper runs with (022).
+    /// It stays on the file systems of its items: a folder with a disk or a share mounted in it
+    /// (an old chroot with `/home` bound into it) is copied without what is mounted there.
     pub const ROOT: Self = Self {
         file_mode: 0o755,
         folder_mode: 0o1755,
+        cross_mounts: false,
     };
 }
 
@@ -571,10 +582,19 @@ impl<'a> Run<'a> {
     /// open, then gives it the source's permissions and times.
     fn copy_folder(&mut self, src: Src<'_>, meta: &Metadata, target: &Path) -> Result<bool, Fault> {
         let source = src.path;
+        let opened = open_dir(src, meta);
+        // Another file system mounted inside the item: left out where the rules say so, before
+        // anything is made for it.
+        if !self.rules.cross_mounts
+            && let (Some((parent, _)), Ok(dir)) = (src.at, &opened)
+            && another_file_system(parent, dir)
+        {
+            return Err(io::Error::from_raw_os_error(libc::EXDEV).into());
+        }
         // Private until its contents are in: its own permissions may not let them be written.
         fs::DirBuilder::new().mode(0o700).create(target)?;
         let mut whole = true;
-        match open_dir(src, meta).and_then(|dir| names_in(&dir).map(|names| (dir, names))) {
+        match opened.and_then(|dir| names_in(&dir).map(|names| (dir, names))) {
             Err(error) => {
                 self.record(source, target, &error);
                 whole = false;
@@ -732,6 +752,11 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         let dir = match open_dir(Src::top(path), &meta) {
+            // A disk or share mounted there: what is on it isn't the folder's to delete.
+            Ok(dir) if mount_root(&dir) => {
+                self.record(path, path, &io::Error::from_raw_os_error(libc::EXDEV));
+                return Ok(());
+            }
             Ok(dir) => dir,
             Err(error) => {
                 self.record(path, path, &error);
@@ -799,6 +824,18 @@ impl<'a> Run<'a> {
                 continue;
             }
             match open_dir(item, &meta) {
+                // Another file system mounted in the folder (a bind-mounted `/home` in an old
+                // chroot): a delete leaves it whole and says so; a move's cleanup takes from it
+                // only where its copy went into it.
+                Ok(sub)
+                    if (only.is_none() || !self.rules.cross_mounts)
+                        && another_file_system(dir, &sub) =>
+                {
+                    if only.is_none() {
+                        self.record(&path, &path, &io::Error::from_raw_os_error(libc::EXDEV));
+                    }
+                    continue;
+                }
                 Ok(sub) => self.remove_in(&sub, &path, only)?,
                 Err(error) => {
                     self.record(&path, &path, &error);
@@ -1156,6 +1193,36 @@ fn open_dir(src: Src<'_>, meta: &Metadata) -> io::Result<File> {
     } else {
         Err(io::Error::from_raw_os_error(libc::EAGAIN))
     }
+}
+
+/// Whether the folder open as `dir`, found in the folder open as `parent`, is another file
+/// system: on another device, or the root of a mount (a bind mount of the same disk is on the
+/// same device).
+fn another_file_system(parent: &File, dir: &File) -> bool {
+    let devices = parent
+        .metadata()
+        .and_then(|p| dir.metadata().map(|d| (p, d)));
+    devices.is_ok_and(|(p, d)| p.dev() != d.dev()) || mount_root(dir)
+}
+
+/// Whether the folder open as `dir` is where a file system is mounted (`statx`'s
+/// `STATX_ATTR_MOUNT_ROOT`, Linux 5.8). False where the kernel can't tell.
+fn mount_root(dir: &File) -> bool {
+    // SAFETY: `statx` is plain data; all zeros is a valid value, overwritten by the call.
+    let mut stat: libc::statx = unsafe { std::mem::zeroed() };
+    // SAFETY: `dir` is open for the call, the empty path is NUL-terminated (with
+    // `AT_EMPTY_PATH` it names `dir` itself), and `stat` is writable.
+    let status = unsafe {
+        libc::statx(
+            dir.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH | libc::AT_SYMLINK_NOFOLLOW,
+            0,
+            &raw mut stat,
+        )
+    };
+    let flag = libc::STATX_ATTR_MOUNT_ROOT as u64;
+    status == 0 && stat.stx_attributes_mask & flag != 0 && stat.stx_attributes & flag != 0
 }
 
 /// A name in a folder for the C library.
@@ -1697,6 +1764,133 @@ mod tests {
         assert_eq!(mode(&as_root.join("open")), 0o755);
         assert_eq!(mode(&as_root.join("open/any.txt")), 0o755);
         assert_eq!(mode(&as_root.join("open/sticky")), 0o1755);
+    }
+
+    /// What is mounted inside an item: a delete never goes into it (a bind-mounted `/home` in
+    /// an old chroot stays whole), nor does a copy run as root; the user's copy does, as
+    /// `cp -r`. Run in a mount namespace of its own ([`mounts_child`]), where the system lets a
+    /// user have one (`unshare -rm`); skipped elsewhere.
+    #[test]
+    fn mounts_inside_items_are_left_alone() {
+        let usable = std::process::Command::new("unshare")
+            .args(["-rm", "true"])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !usable {
+            log::warn!("no user namespaces here: skipped");
+            return;
+        }
+        let status = std::process::Command::new("unshare")
+            .arg("-rm")
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "linux::file_ops::tests::mounts_child",
+                "--exact",
+                "--ignored",
+                "--test-threads",
+                "1",
+            ])
+            .env("ARKE_MOUNTS_CHILD", "1")
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "the checks in the namespace failed: {status}"
+        );
+    }
+
+    /// [`mounts_inside_items_are_left_alone`]'s checks, as root of a namespace of its own: a
+    /// `tmpfs` (another device) and a bind mount (the same device) inside a folder.
+    #[test]
+    #[ignore = "run by mounts_inside_items_are_left_alone in a mount namespace"]
+    fn mounts_child() {
+        if std::env::var_os("ARKE_MOUNTS_CHILD").is_none() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let mount = |args: &[&str]| {
+            let done = std::process::Command::new("mount").args(args).status();
+            assert!(done.unwrap().success(), "mount {args:?}");
+        };
+        let tree = tmp.path().join("tree");
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir_all(tree.join("tmpfs")).unwrap();
+        fs::create_dir_all(tree.join("bound")).unwrap();
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(tree.join("own.txt"), b"own").unwrap();
+        fs::write(elsewhere.join("home.txt"), b"home").unwrap();
+        mount(&["-t", "tmpfs", "none", tree.join("tmpfs").to_str().unwrap()]);
+        fs::write(tree.join("tmpfs/disk.txt"), b"disk").unwrap();
+        let bound = tree.join("bound");
+        mount(&[
+            "--bind",
+            elsewhere.to_str().unwrap(),
+            bound.to_str().unwrap(),
+        ]);
+
+        let as_root = tmp.path().join("as_root");
+        let as_user = tmp.path().join("as_user");
+        fs::create_dir(&as_root).unwrap();
+        fs::create_dir(&as_user).unwrap();
+        let copy_as = |dest: &Path, rules| {
+            run_with(
+                &copy(&[&tree], dest),
+                &progress(),
+                &no_bin(),
+                &words(),
+                rules,
+            )
+            .0
+        };
+        match copy_as(&as_root, Rules::ROOT) {
+            Err(PlatformError::Items { failed }) => {
+                let mut paths: Vec<_> = failed.iter().map(|f| f.path.clone()).collect();
+                paths.sort();
+                assert_eq!(paths, [tree.join("bound"), tree.join("tmpfs")]);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            names(&as_root.join("tree")),
+            ["own.txt"],
+            "nothing mounted copied"
+        );
+        assert!(matches!(
+            copy_as(&as_user, Rules::USER),
+            Ok(OpOutcome::Done)
+        ));
+        assert!(as_user.join("tree/tmpfs/disk.txt").is_file());
+        assert!(as_user.join("tree/bound/home.txt").is_file());
+
+        let delete = FileOp::Delete {
+            paths: vec![tree.clone()],
+            recycle: false,
+        };
+        match run(&delete, &progress(), &no_bin(), &words()).0 {
+            Err(PlatformError::Items { failed }) => {
+                assert!(failed.iter().any(|f| f.path == tree.join("tmpfs")));
+                assert!(failed.iter().any(|f| f.path == tree.join("bound")));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!tree.join("own.txt").exists(), "the folder's own items go");
+        assert!(
+            tree.join("tmpfs/disk.txt").is_file(),
+            "the disk stays whole"
+        );
+        assert!(
+            elsewhere.join("home.txt").is_file(),
+            "the bound folder stays whole"
+        );
+
+        // The mount itself, deleted as an item: nothing on it goes.
+        let delete = FileOp::Delete {
+            paths: vec![tree.join("tmpfs")],
+            recycle: false,
+        };
+        assert!(run(&delete, &progress(), &no_bin(), &words()).0.is_err());
+        assert!(tree.join("tmpfs/disk.txt").is_file());
     }
 
     /// The trash of a test that never deletes to it: there is none.
