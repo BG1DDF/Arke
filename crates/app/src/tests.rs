@@ -153,14 +153,17 @@ type OpHook = Box<dyn Fn(&FileOp) + Send + Sync>;
 /// A PDF page render request: path, page, box.
 type PdfRenderCall = (PathBuf, u32, (u32, u32));
 
-/// A data object for the fake clipboard to hand out.
+/// A data object for the fake clipboard to hand out (Windows' virtual files).
+#[cfg(windows)]
 struct FakeClipboardData(crate::platform::DropData);
 
 // SAFETY: only ever holds the in-process fake source of
 // `platform/src/windows/virtual_drop/tests.rs`, which keeps
 // no thread state of its own and is reference-counted atomically, like any COM object.
+#[cfg(windows)]
 unsafe impl Send for FakeClipboardData {}
 // SAFETY: as above.
+#[cfg(windows)]
 unsafe impl Sync for FakeClipboardData {}
 
 /// What a folder visit reports when the shell selects items in it.
@@ -304,6 +307,7 @@ struct FakeShell {
     /// Remote items Arke put on the clipboard as virtual files, and the sequence number then.
     remote_clipboard: Mutex<Option<(Arc<crate::remote_shell::RemoteItems>, u32)>>,
     /// Virtual files on the clipboard (a Remote Desktop copy), read when there are no files.
+    #[cfg(windows)]
     virtual_clipboard: Mutex<Option<FakeClipboardData>>,
     /// A picture or text on the clipboard, read when there are no files (#675).
     data_clipboard: Mutex<Option<crate::shell::ClipboardData>>,
@@ -1175,10 +1179,15 @@ impl Shell for FakeShell {
             !arke_core::fs::is_ui_thread(),
             "clipboard opened on the UI thread"
         );
-        let data = self.virtual_clipboard.lock().as_ref().map(|d| d.0.clone());
-        data.map(|d| crate::platform::VirtualDrop::take(&d))
-            .transpose()
-            .map_err(ShellError::from)
+        #[cfg(windows)]
+        {
+            let data = self.virtual_clipboard.lock().as_ref().map(|d| d.0.clone());
+            data.map(|d| crate::platform::VirtualDrop::take(&d))
+                .transpose()
+                .map_err(ShellError::from)
+        }
+        #[cfg(not(windows))]
+        Ok(None)
     }
 
     fn clear_clipboard_if(&self, seq: u32) {
@@ -1200,9 +1209,11 @@ impl Shell for FakeShell {
     }
 
     fn clipboard_has_files(&self) -> bool {
-        self.clipboard.lock().is_some()
-            || self.remote_clipboard.lock().is_some()
-            || self.virtual_clipboard.lock().is_some()
+        #[cfg(windows)]
+        if self.virtual_clipboard.lock().is_some() {
+            return true;
+        }
+        self.clipboard.lock().is_some() || self.remote_clipboard.lock().is_some()
     }
 
     fn clipboard_has_data(&self) -> bool {
