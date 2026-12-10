@@ -661,6 +661,12 @@ fn spawn() -> std::io::Result<Host> {
     }
     let mut command = host_command()?;
     command.stdin(Stdio::piped()).stderr(Stdio::null());
+    // Linux: the host decodes into memory and shows nothing, so it gets no display. With one,
+    // GStreamer's VA-API decoders open it (Wayland's EGL, X11's) instead of the GPU's render node,
+    // and crashed on GNOME's Wayland with an NVIDIA card in the computer; without one they take
+    // the render node directly.
+    #[cfg(target_os = "linux")]
+    command.env_remove("WAYLAND_DISPLAY").env_remove("DISPLAY");
     // Linux: when Arke's log takes debug lines, so does the host's (which decoder plays the
     // video...), read from its error output.
     #[cfg(target_os = "linux")]

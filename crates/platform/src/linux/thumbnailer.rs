@@ -813,7 +813,13 @@ fn make(thumbnailer: &Thumbnailer, path: &Path, source: &Source, side: u32) -> M
         return Made::Unfinished;
     };
     let mut started = Command::new(program);
-    started.args(args);
+    // No display, as GNOME runs thumbnailers (in a sandbox without one): they only write a
+    // picture, and a video one handed a display lets GStreamer's VA-API decoders open it, which
+    // can crash them (Arke's own video host did, on GNOME's Wayland with an NVIDIA card).
+    started
+        .args(args)
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DISPLAY");
     match run(started, TIMEOUT, false) {
         Ran::Exited { success: true, .. } => {}
         Ran::Exited { .. } => return Made::Failed,
