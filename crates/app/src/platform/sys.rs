@@ -221,6 +221,11 @@ pub(crate) use super::windows::before_quit;
 // The platform's one-shot helper commands of arke.exe (`None`: not one of them)
 #[cfg(not(windows))]
 pub(crate) use super::port::sys::run_helper;
+// Off Windows, the helper that runs an operation as administrator, started by the system's
+// permission prompt (`pkexec`), and the only thing Arke's program does when started so (`None`:
+// it wasn't)
+#[cfg(not(windows))]
+pub(crate) use super::port::sys::admin_helper;
 #[cfg(not(windows))]
 pub(crate) use super::port::sys::warm_up_recycle_bin;
 #[cfg(windows)]

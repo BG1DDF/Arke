@@ -1,0 +1,581 @@
+//! "Continue as administrator" on Linux (#586): Arke's side of running an operation as root.
+//! The system's permission prompt is polkit's: Arke starts its own program as the helper
+//! (`arke_platform::linux::admin`, which checks and runs the request) through `pkexec`, whose
+//! authentication agent (GNOME Shell's, KDE's, ...) asks for an administrator's password.
+//!
+//! - The packages install a polkit action for the helper ([`print_policy`], `bundle.sh`): the
+//!   prompt says why in the user's language, and the session keeps the permission a few minutes
+//!   (`auth_admin_keep`). A copy installed in the home folder has none: `pkexec` asks with its own
+//!   words, every time.
+//! - A "no", a prompt closed (`pkexec` ends with 126, or 127 "Not authorized") changes nothing:
+//!   the progress says so (`refused`) and the card or the dialog asks again, as after a "no" to
+//!   Windows' UAC. No `pkexec`, or no agent to ask with, is a failure like any other
+//!   ([`ShellError::NoAdminPrompt`]): nothing is left waiting.
+//! - A delete to the trash isn't run as root: root's trash isn't the user's, and an item put in
+//!   the user's trash by root couldn't be restored or emptied without root again. Its items come
+//!   back as having no trash, so Arke asks about deleting them for good, as GNOME Files does in
+//!   `admin://`; that delete, refused in turn, asks for permission on its own card.
+
+use std::io::{self, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use arke_core::failure::FailReason;
+use arke_platform::linux::admin::{self, FromHelper, ToHelper};
+use arke_platform::linux::mounts;
+use parking_lot::Mutex;
+use rust_i18n::t;
+
+use crate::shell::{FileOp, ItemFailure, OpOutcome, OpProgress, SettledOp, ShellError};
+
+/// `arke --polkit-policy`: prints the polkit action the packages install
+/// (`/usr/share/polkit-1/actions/io.github.koimsurai.Arke.policy`), in every language Arke has.
+pub(super) const POLICY_ARG: &str = "--polkit-policy";
+
+/// Where `pkexec` is: the system's own, never one found on the `PATH`. NixOS keeps its setuid
+/// copy in `/run/wrappers`.
+const PKEXEC: [&str; 3] = ["/usr/bin/pkexec", "/bin/pkexec", "/run/wrappers/bin/pkexec"];
+/// How often the wait for the helper looks at a cancel.
+const POLL: Duration = Duration::from_millis(100);
+/// The most of `pkexec`'s and the helper's error output kept, for telling why it ended.
+const ERRORS_KEPT: usize = 16 * 1024;
+
+fn pkexec() -> Option<&'static Path> {
+    PKEXEC.iter().map(Path::new).find(|p| p.is_file())
+}
+
+/// What [`POLICY_ARG`] does.
+pub(super) fn print_policy() -> ExitCode {
+    let mut words: Vec<admin::PolicyWords> = crate::texts::locales()
+        .map(|locale| admin::PolicyWords {
+            // polkit names languages the POSIX way, `zh_TW`; English is the default.
+            locale: if locale == "en" {
+                String::new()
+            } else {
+                locale.replace('-', "_")
+            },
+            description: t!("elevate.polkit_description", locale = locale).into_owned(),
+            message: t!("elevate.polkit_message", locale = locale).into_owned(),
+        })
+        .collect();
+    words.sort_by_key(|w| !w.locale.is_empty());
+    crate::bench_index::console::stdout(&admin::policy(&words));
+    ExitCode::SUCCESS
+}
+
+/// What Arke's program does first: with [`admin::HELPER_ARG`], it is the helper (which refuses
+/// to run unless `pkexec` started it as root); started by `pkexec` for anything else, it runs
+/// nothing as root. `None`: neither, Arke starts as usual.
+pub(super) fn helper(args: &[String]) -> Option<ExitCode> {
+    if args.get(1).map(String::as_str) == Some(admin::HELPER_ARG) {
+        return Some(admin::run_helper());
+    }
+    std::env::var_os("PKEXEC_UID").is_some().then(|| {
+        let _ = io::stderr().write_all(b"arke: started by pkexec, it runs only --admin-helper\n");
+        ExitCode::from(2)
+    })
+}
+
+/// Whether an operation on `paths` refused for lack of permission could go through as root:
+/// Arke isn't root already, the system has `pkexec`, and the paths are on this machine's own
+/// disks (a share has permissions of its own, and root can't see into the user's FUSE mounts,
+/// such as GVfs's). Reads only `/proc/self/mountinfo` and looks for `pkexec`.
+pub(super) fn can_elevate(paths: &[PathBuf]) -> bool {
+    if admin::is_root() || pkexec().is_none() {
+        return false;
+    }
+    let all = mounts::mounts();
+    paths.iter().all(|path| {
+        path.is_absolute()
+            && !arke_core::remote::is_remote(path)
+            && mounts::mount_of(&all, path)
+                .is_none_or(|m| !m.is_network() && !m.fs_type.starts_with("fuse."))
+    })
+}
+
+/// Runs `op` as root: `pkexec` asks for permission, then the helper runs it, its progress going
+/// to `progress`; setting `progress.cancel` stops it before the next item (or, while the prompt
+/// is up, ends the prompt). Background thread.
+pub(super) fn run(op: &SettledOp, progress: &Arc<OpProgress>) -> Result<OpOutcome, ShellError> {
+    debug_assert!(
+        !arke_core::fs::is_ui_thread(),
+        "an operation as administrator must not run on the UI thread"
+    );
+    match &op.op {
+        FileOp::Delete {
+            paths,
+            recycle: true,
+        } => {
+            let failed = paths
+                .iter()
+                .map(|p| ItemFailure::new(p.clone(), FailReason::NoRecycleBin, String::new()))
+                .collect();
+            return Err(ShellError::Items { failed });
+        }
+        // Every item was skipped when its name was settled: nothing to ask permission for.
+        FileOp::Copy { .. } | FileOp::Move { .. } if op.items.is_empty() => {
+            return Ok(OpOutcome::Done);
+        }
+        _ => {}
+    }
+    let Some(request) = admin::request(op, &t!("fail.into_itself")) else {
+        return Err(ShellError::Unsupported);
+    };
+    let Some(pkexec) = pkexec() else {
+        return Err(ShellError::NoAdminPrompt);
+    };
+    let mut command = Command::new(pkexec);
+    // No prompt in the terminal Arke may have been started from: the desktop's agent or none.
+    command
+        .arg("--disable-internal-agent")
+        .arg(std::env::current_exe()?)
+        .arg(admin::HELPER_ARG);
+    run_with(command, request, progress)
+}
+
+/// Runs `request` in the helper `command` starts (`pkexec` and Arke's program, or a test's
+/// stand-in): waits for it to say it runs, sends the request and the cancel, passes progress on
+/// and returns how it ended.
+fn run_with(
+    mut command: Command,
+    request: admin::Request,
+    progress: &Arc<OpProgress>,
+) -> Result<OpOutcome, ShellError> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            log::warn!("admin: pkexec couldn't start: {error}");
+            return Err(match error.kind() {
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => {
+                    ShellError::NoAdminPrompt
+                }
+                _ => ShellError::Io(error),
+            });
+        }
+    };
+    let (Some(mut stdin), Some(stdout), Some(stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(io::Error::other("no pipes to the admin helper").into());
+    };
+    let (errors, error_reader) = read_errors(stderr)?;
+    let reports = read_reports(stdout)?;
+
+    // The prompt is up until the helper says it runs: a cancel ends the prompt (`pkexec` runs
+    // as the user until then, so it can be stopped).
+    let mut killed = false;
+    let ready = loop {
+        match reports.recv_timeout(POLL) {
+            Ok(FromHelper::Ready) => break true,
+            Ok(other) => log::warn!("admin: {other:?} before the helper was ready"),
+            Err(flume::RecvTimeoutError::Timeout) => {
+                if !killed && progress.cancel.load(Ordering::Relaxed) {
+                    killed = child.kill().is_ok();
+                }
+            }
+            Err(flume::RecvTimeoutError::Disconnected) => break false,
+        }
+    };
+    if !ready {
+        let status = child.wait()?;
+        // What `pkexec` said, all of it, to tell why it ended (not when stopped here: nothing
+        // to tell, and nothing to wait for).
+        if !killed {
+            let _ = error_reader.join();
+        }
+        let errors = errors.lock().clone();
+        return ended_before_ready(status, &errors, killed, progress);
+    }
+    progress.approved.store(true, Ordering::Relaxed);
+    send(&mut stdin, &ToHelper::Run(Box::new(request)));
+    let mut cancel_sent = false;
+    let outcome = loop {
+        match reports.recv_timeout(POLL) {
+            Ok(FromHelper::Progress(now)) => now.store(progress),
+            Ok(FromHelper::Done(outcome)) => break Some(outcome),
+            Ok(FromHelper::Ready) => {}
+            Err(flume::RecvTimeoutError::Timeout) => {
+                if !cancel_sent && progress.cancel.load(Ordering::Relaxed) {
+                    cancel_sent = true;
+                    send(&mut stdin, &ToHelper::Cancel);
+                }
+            }
+            Err(flume::RecvTimeoutError::Disconnected) => break None,
+        }
+    };
+    // The end of its input tells the helper Arke is done with it.
+    drop(stdin);
+    let status = child.wait();
+    let _ = error_reader.join();
+    if let Some(outcome) = outcome {
+        outcome.into_result().map_err(ShellError::from)
+    } else {
+        log::warn!("admin: the helper ended without saying how: {status:?}");
+        Err(io::Error::other(t!("ops.crashed").into_owned()).into())
+    }
+}
+
+/// Sends `message` to the helper; one that doesn't get there is logged, the helper's end (or
+/// its silence) telling the rest.
+fn send(stdin: &mut impl Write, message: &ToHelper) {
+    let sent = admin::encode(message)
+        .and_then(|line| writeln!(stdin, "{line}"))
+        .and_then(|()| stdin.flush());
+    if let Err(error) = sent {
+        log::warn!("admin: a message didn't reach the helper: {error}");
+    }
+}
+
+/// Reads what `pkexec` and the helper write to stderr: logged, and the first
+/// [`ERRORS_KEPT`] bytes kept for telling why `pkexec` ended.
+fn read_errors(
+    stderr: std::process::ChildStderr,
+) -> io::Result<(Arc<Mutex<String>>, std::thread::JoinHandle<()>)> {
+    let errors = Arc::new(Mutex::new(String::new()));
+    let kept = Arc::clone(&errors);
+    let reader = std::thread::Builder::new()
+        .name("admin-stderr".into())
+        .spawn(move || {
+            let mut stderr = BufReader::new(stderr);
+            while let Ok(Some(line)) = admin::read_line(&mut stderr, ERRORS_KEPT) {
+                log::warn!("admin: {line}");
+                let mut kept = kept.lock();
+                if kept.len() + line.len() < ERRORS_KEPT {
+                    kept.push_str(&line);
+                    kept.push('\n');
+                }
+            }
+        })?;
+    Ok((errors, reader))
+}
+
+/// Reads the helper's reports, one per line, until its stdout ends (the channel then
+/// disconnects). Lines too long or not reports are left out.
+fn read_reports(stdout: std::process::ChildStdout) -> io::Result<flume::Receiver<FromHelper>> {
+    let (tx, reports) = flume::unbounded();
+    std::thread::Builder::new()
+        .name("admin-stdout".into())
+        .spawn(move || {
+            let mut stdout = BufReader::new(stdout);
+            loop {
+                match admin::read_line(&mut stdout, admin::MAX_REPORT) {
+                    Ok(Some(line)) => match admin::decode::<FromHelper>(&line) {
+                        Some(report) => {
+                            if tx.send(report).is_err() {
+                                break;
+                            }
+                        }
+                        None => log::debug!("admin: not a report: {line}"),
+                    },
+                    Ok(None) => break,
+                    Err(error) => {
+                        log::warn!("admin: unreadable report: {error}");
+                        break;
+                    }
+                }
+            }
+        })?;
+    Ok(reports)
+}
+
+/// How the run ended when the helper never said it runs: the user said no or closed the prompt
+/// (`pkexec` 126, or 127 "Not authorized"), which changes nothing and is asked again; no agent to
+/// ask with, a failure; or Arke stopped the prompt (`killed`).
+fn ended_before_ready(
+    status: ExitStatus,
+    errors: &str,
+    killed: bool,
+    progress: &OpProgress,
+) -> Result<OpOutcome, ShellError> {
+    match status.code() {
+        _ if killed => Ok(OpOutcome::Cancelled),
+        Some(127) if errors.contains("authentication agent") || errors.contains("setuid") => {
+            Err(ShellError::NoAdminPrompt)
+        }
+        Some(126 | 127) => {
+            progress.refused.store(true, Ordering::Relaxed);
+            Ok(OpOutcome::Cancelled)
+        }
+        code => {
+            log::warn!("admin: pkexec or the helper ended with {code:?}");
+            Err(io::Error::other(t!("ops.crashed").into_owned()).into())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    /// The helper process in tests: the test binary started by [`helper_command`] runs only
+    /// this, serving the request as the user running the tests (no `pkexec`, no root).
+    #[test]
+    #[ignore = "started by the admin tests as their helper process"]
+    #[expect(
+        clippy::print_stdout,
+        reason = "ends the harness's line so reports start on their own"
+    )]
+    fn helper_child() {
+        if std::env::var_os("ARKE_ADMIN_HELPER_CHILD").is_some() {
+            println!();
+            let code = admin::serve_stdio(admin::current_uid());
+            std::process::exit(i32::from(code != ExitCode::SUCCESS));
+        }
+    }
+
+    /// This test binary as the helper ([`helper_child`]), in place of `pkexec` and Arke.
+    fn helper_command() -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "platform::linux::admin::tests::helper_child",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads",
+                "1",
+            ])
+            .env("ARKE_ADMIN_HELPER_CHILD", "1");
+        command
+    }
+
+    /// A stand-in for `pkexec` that ends as it would, with what it says.
+    fn pkexec_ending(code: i32, says: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", &format!("echo '{says}' >&2; exit {code}")]);
+        command
+    }
+
+    fn run_in_helper(op: SettledOp) -> (Result<OpOutcome, ShellError>, Arc<OpProgress>) {
+        let progress = Arc::new(OpProgress::default());
+        let request = admin::request(&op, "into itself").unwrap();
+        (run_with(helper_command(), request, &progress), progress)
+    }
+
+    /// A folder only the user may change, whatever their umask: the helper trusts it.
+    fn private_dir() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        tmp
+    }
+
+    /// The helper process, as the user running the tests: copies, moves, deletes for good,
+    /// renames and makes folders in temporary folders, reports progress and failures (one
+    /// refused by the system, one in a folder others may write to), and says it was approved.
+    #[test]
+    fn the_helper_runs_each_operation() {
+        let tmp = private_dir();
+        let root = tmp.path();
+        let dest = root.join("dest");
+        fs::create_dir(&dest).unwrap();
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(root.join("a.txt"), b"a").unwrap();
+        fs::write(root.join("b.txt"), b"b").unwrap();
+
+        let copy = SettledOp::unchecked(FileOp::Copy {
+            sources: vec![root.join("a.txt")],
+            dest: dest.clone(),
+        });
+        let (result, progress) = run_in_helper(copy);
+        assert!(matches!(result, Ok(OpOutcome::Done)), "{result:?}");
+        assert!(progress.approved.load(Ordering::Relaxed));
+        assert!(!progress.refused.load(Ordering::Relaxed));
+        assert_eq!(
+            progress.done.load(Ordering::Relaxed),
+            1,
+            "progress came back"
+        );
+        assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"a");
+
+        let moved = SettledOp::unchecked(FileOp::Move {
+            sources: vec![root.join("b.txt")],
+            dest: dest.clone(),
+        });
+        assert!(matches!(run_in_helper(moved).0, Ok(OpOutcome::Done)));
+        assert!(dest.join("b.txt").is_file() && !root.join("b.txt").exists());
+
+        let rename = SettledOp::plain(FileOp::Rename {
+            path: dest.join("b.txt"),
+            new_name: "c.txt".into(),
+        });
+        assert!(matches!(run_in_helper(rename).0, Ok(OpOutcome::Done)));
+        assert!(dest.join("c.txt").is_file());
+
+        let new_folder = SettledOp::plain(FileOp::NewFolder {
+            parent: dest.clone(),
+            name: "New folder".into(),
+        });
+        assert!(matches!(run_in_helper(new_folder).0, Ok(OpOutcome::Done)));
+        let made = fs::metadata(dest.join("New folder")).unwrap();
+        assert_eq!(made.permissions().mode() & 0o777, 0o755, "umask 022");
+
+        let delete = SettledOp::plain(FileOp::Delete {
+            paths: vec![dest.join("c.txt"), dest.join("New folder")],
+            recycle: false,
+        });
+        assert!(matches!(run_in_helper(delete).0, Ok(OpOutcome::Done)));
+        assert!(!dest.join("c.txt").exists() && !dest.join("New folder").exists());
+
+        // Refused by the system (the user can't write there, the helper isn't root here).
+        let locked = root.join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::write(locked.join("x"), b"x").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        let refused = SettledOp::plain(FileOp::Delete {
+            paths: vec![locked.join("x")],
+            recycle: false,
+        });
+        let result = run_in_helper(refused).0;
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        match result {
+            Err(ShellError::Items { failed }) => {
+                assert_eq!(failed.len(), 1);
+                assert_eq!(failed[0].path, locked.join("x"));
+                assert_eq!(failed[0].reason, FailReason::AccessDenied);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(locked.join("x").exists());
+
+        // Refused by the helper: anyone may write to the folder on its way.
+        let open = root.join("open");
+        fs::create_dir(&open).unwrap();
+        fs::write(open.join("y"), b"y").unwrap();
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+        let unsafe_place = SettledOp::plain(FileOp::Delete {
+            paths: vec![open.join("y")],
+            recycle: false,
+        });
+        assert!(matches!(
+            run_in_helper(unsafe_place).0,
+            Err(ShellError::Items { failed }) if failed[0].reason == FailReason::AccessDenied
+        ));
+        assert!(open.join("y").exists(), "nothing ran");
+    }
+
+    /// A "no" at the prompt, or the prompt closed, changes nothing and reads as a refusal, as a
+    /// "no" to UAC on Windows: the card asks again. No agent to ask with is a failure instead,
+    /// and so is `pkexec` missing; none of them waits.
+    #[test]
+    fn a_declined_prompt_is_a_refusal() {
+        let request = || {
+            admin::request(
+                &SettledOp::plain(FileOp::NewFolder {
+                    parent: PathBuf::from("/opt"),
+                    name: "x".into(),
+                }),
+                "",
+            )
+            .unwrap()
+        };
+        let declined = [
+            (
+                126,
+                "Error executing command as another user: Request dismissed",
+            ),
+            (
+                127,
+                "Error executing command as another user: Not authorized",
+            ),
+        ];
+        for (code, says) in declined {
+            let progress = Arc::new(OpProgress::default());
+            let result = run_with(pkexec_ending(code, says), request(), &progress);
+            assert!(
+                matches!(result, Ok(OpOutcome::Cancelled)),
+                "{code}: {result:?}"
+            );
+            assert!(progress.refused.load(Ordering::Relaxed), "{code}");
+            assert!(!progress.approved.load(Ordering::Relaxed));
+        }
+
+        let progress = Arc::new(OpProgress::default());
+        let no_agent = pkexec_ending(
+            127,
+            "Error executing command as another user: No authentication agent found.",
+        );
+        let result = run_with(no_agent, request(), &progress);
+        assert!(
+            matches!(result, Err(ShellError::NoAdminPrompt)),
+            "{result:?}"
+        );
+        assert!(!progress.refused.load(Ordering::Relaxed));
+
+        let missing = Command::new("/nonexistent/pkexec");
+        let result = run_with(missing, request(), &progress);
+        assert!(
+            matches!(result, Err(ShellError::NoAdminPrompt)),
+            "{result:?}"
+        );
+
+        let crashed = pkexec_ending(1, "something else");
+        let result = run_with(crashed, request(), &progress);
+        assert!(matches!(result, Err(ShellError::Io(_))), "{result:?}");
+        assert!(!progress.refused.load(Ordering::Relaxed));
+    }
+
+    /// Cancelled while the prompt is up: the prompt is stopped, nothing ran, and it isn't a
+    /// refusal.
+    #[test]
+    fn a_cancel_while_asking_stops_the_prompt() {
+        let progress = Arc::new(OpProgress::default());
+        progress.cancel.store(true, Ordering::Relaxed);
+        let mut asking = Command::new("/bin/sh");
+        asking.args(["-c", "exec sleep 30"]);
+        let request = admin::request(
+            &SettledOp::plain(FileOp::NewFolder {
+                parent: PathBuf::from("/opt"),
+                name: "x".into(),
+            }),
+            "",
+        )
+        .unwrap();
+        let started = std::time::Instant::now();
+        let result = run_with(asking, request, &progress);
+        assert!(matches!(result, Ok(OpOutcome::Cancelled)), "{result:?}");
+        assert!(!progress.refused.load(Ordering::Relaxed));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A delete to the trash never asks: there is no trash for root, so its items come back as
+    /// having none, for Arke to ask about deleting them for good.
+    #[test]
+    fn a_delete_to_the_trash_asks_about_deleting_for_good() {
+        let op = SettledOp::plain(FileOp::Delete {
+            paths: vec![PathBuf::from("/opt/a"), PathBuf::from("/opt/b")],
+            recycle: true,
+        });
+        let progress = Arc::new(OpProgress::default());
+        match run(&op, &progress) {
+            Err(ShellError::Items { failed }) => {
+                assert_eq!(failed.len(), 2);
+                assert!(failed.iter().all(|f| f.reason == FailReason::NoRecycleBin));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!progress.approved.load(Ordering::Relaxed));
+        assert!(!progress.refused.load(Ordering::Relaxed));
+    }
+
+    /// Only local places, and never a network share or a user's FUSE mount.
+    #[test]
+    fn only_local_places_can_elevate() {
+        assert!(!can_elevate(&[PathBuf::from("sftp://host/x")]));
+        assert!(!can_elevate(&[PathBuf::from("relative")]));
+        if pkexec().is_some() && !admin::is_root() {
+            assert!(can_elevate(&[PathBuf::from("/usr/local")]));
+        }
+    }
+}

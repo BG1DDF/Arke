@@ -9,10 +9,20 @@ use crate::shell::WindowRef;
 pub(crate) use arke_platform::linux::gvfs_devices::Gvfs as SystemPortable;
 pub(crate) use arke_platform::linux::locale::{system_display_locale, ui_locale, user_locale_name};
 
-/// Linux's one-shot helpers: `arke --desktop-entry` ([`super::shell::DESKTOP_ENTRY_ARG`]).
+/// Linux's one-shot helpers: `arke --desktop-entry` ([`super::shell::DESKTOP_ENTRY_ARG`]) and
+/// `arke --polkit-policy` ([`super::admin::POLICY_ARG`]).
 pub(crate) fn run_helper(args: &[String]) -> Option<std::process::ExitCode> {
-    (args.get(1).map(String::as_str) == Some(super::shell::DESKTOP_ENTRY_ARG))
-        .then(super::shell::print_desktop_entry)
+    match args.get(1).map(String::as_str) {
+        Some(super::shell::DESKTOP_ENTRY_ARG) => Some(super::shell::print_desktop_entry()),
+        Some(super::admin::POLICY_ARG) => Some(super::admin::print_policy()),
+        _ => None,
+    }
+}
+
+/// `arke --admin-helper`, started by `pkexec` to run an operation as administrator
+/// (`admin.rs`); started by `pkexec` for anything else, Arke's program refuses to run.
+pub(crate) fn admin_helper(args: &[String]) -> Option<std::process::ExitCode> {
+    super::admin::helper(args)
 }
 
 /// Tests: sets a file's or folder's access and change times to `when` (Linux keeps no creation

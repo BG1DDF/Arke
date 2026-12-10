@@ -2,6 +2,7 @@
 //! `unported.rs` for everything else, under the same names. As more is ported, the stand-ins
 //! taken from there give way to modules of Linux's own.
 
+mod admin;
 mod clipboard;
 mod drag_out;
 mod file_ops;

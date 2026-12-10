@@ -22,6 +22,9 @@
 //!   arke --thumb-host           (internal) hidden video thumbnail process, see `thumb_host.rs`
 //!   arke --video-host           (internal) hidden process playing Quick Look's videos, see `video_host.rs`
 //!   arke --pick-file            (internal) one file dialog for Settings, see `platform/src/windows/picker.rs`
+//!   arke --admin-helper         (internal, Linux, started by pkexec as root) runs one operation as
+//!                               administrator, see `platform/linux/admin.rs`
+//!   arke --polkit-policy        (Linux) prints the polkit action the packages install for it
 //!   arke -Embedding             (internal) COM starts Arke for the folder verbs, see
 //!                               `platform/windows/folder_com.rs`
 //!   arke --com-check            (internal) whether COM reaches that class
@@ -186,6 +189,12 @@ const INDEXD_ARG: &str = "--indexd";
 pub fn run() -> std::process::ExitCode {
     text_input::set_edit_labels(edit_label);
     let args = text_args();
+    // Started by the system's permission prompt (Linux's `pkexec`), the program is only the
+    // helper that runs an operation as administrator, before anything else is read or started.
+    #[cfg(not(windows))]
+    if let Some(code) = platform::sys::admin_helper(&args) {
+        return code;
+    }
     if args.get(1).map(String::as_str) == Some(cli::VERSION_ARG) {
         return cli::print_version();
     }

@@ -438,6 +438,11 @@ pub(crate) fn run_helper(_args: &[String]) -> Option<ExitCode> {
     None
 }
 
+/// Arke's program started to run an operation as administrator: no such helper here.
+pub(crate) fn admin_helper(_args: &[String]) -> Option<ExitCode> {
+    None
+}
+
 /// What a starting Arke does about running as administrator: here it always starts as usual.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ElevationPlan {

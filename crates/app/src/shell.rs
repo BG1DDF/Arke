@@ -187,6 +187,10 @@ pub(crate) enum ShellError {
     /// Not available on this shell (default trait implementations).
     #[error("{}", t!("undo.unsupported"))]
     Unsupported,
+    /// The system has no way to ask for administrator permission (Linux: no `pkexec`, or no
+    /// polkit agent to show its prompt), so nothing ran as administrator.
+    #[error("{}", t!("elevate.no_prompt"))]
+    NoAdminPrompt,
     /// A required environment variable (named) is not set.
     #[error("{0}")]
     MissingEnv(&'static str),

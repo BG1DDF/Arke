@@ -616,6 +616,22 @@ impl Shell for SystemShell {
         super::file_ops::run_settled(op, progress)
     }
 
+    /// Through polkit's `pkexec` (`admin.rs`), on this machine's own disks.
+    fn can_elevate(&self, paths: &[PathBuf]) -> bool {
+        super::admin::can_elevate(paths)
+    }
+
+    /// Arke's own program as root, started by `pkexec`, runs it with the same engine
+    /// (`admin.rs`).
+    fn file_op_elevated(
+        &self,
+        op: &SettledOp,
+        _owner: Option<WindowRef>,
+        progress: &Arc<OpProgress>,
+    ) -> Result<OpOutcome, ShellError> {
+        super::admin::run(op, progress)
+    }
+
     fn undo(&self, undo: &Undo, _owner: Option<WindowRef>) -> Result<OpOutcome, ShellError> {
         super::file_ops::undo(undo, &Arc::default())
     }

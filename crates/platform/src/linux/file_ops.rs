@@ -1418,7 +1418,7 @@ fn percent_decode(text: &[u8]) -> Vec<u8> {
 /// A failure of `path` with `error`, with the system's text without its "(os error N)". A
 /// program file that can't be written because it runs names the programs running it, so the
 /// report can say which to close.
-fn failure(path: PathBuf, error: &io::Error) -> ItemFailure {
+pub(super) fn failure(path: PathBuf, error: &io::Error) -> ItemFailure {
     let text = error.to_string();
     let detail = text
         .rfind(" (os error")
@@ -1883,11 +1883,15 @@ mod tests {
         let seen = fs::symlink_metadata(&dir).unwrap();
         assert!(open_dir(Src::top(&dir), &seen).is_ok());
 
-        fs::remove_dir(&dir).unwrap();
+        // Made while the first still exists, so it can't get the same inode number back.
+        let another = tmp.path().join("another");
+        fs::create_dir(&another).unwrap();
+        let moved = tmp.path().join("moved");
+        fs::rename(&dir, &moved).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
         assert!(open_dir(Src::top(&dir), &seen).is_err(), "a link");
         fs::remove_file(&dir).unwrap();
-        fs::create_dir(&dir).unwrap();
+        fs::rename(&another, &dir).unwrap();
         let other = open_dir(Src::top(&dir), &seen).map(drop).unwrap_err();
         assert_eq!(other.raw_os_error(), Some(libc::EAGAIN), "another folder");
 
