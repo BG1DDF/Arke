@@ -814,6 +814,24 @@ fn unsafe_lookups(
     Some(())
 }
 
+/// Whether the program at `program` may be run as root for user `uid`: it is a file of root's or
+/// theirs that nobody else may write to (its mode or its ACL), in folders only root or they can
+/// change ([`trusted_folder`]). Otherwise whoever can change it would run as root the next time
+/// the user says yes. Looks up the user database and the mounts.
+pub fn trusted_program(program: &Path, uid: u32) -> bool {
+    let trust = Trust::of(uid);
+    let Ok(meta) = std::fs::symlink_metadata(program) else {
+        return false;
+    };
+    let writable = meta.mode() & 0o002 != 0
+        || (meta.mode() & 0o020 != 0 && !trust.trusted_group(meta.gid()))
+        || trust.acl_shared(program);
+    let folder_ok = program
+        .parent()
+        .is_some_and(|folder| trusted_folder(folder, &trust).is_ok());
+    meta.is_file() && trust.owns(&meta) && !writable && folder_ok && !trust.special(program)
+}
+
 /// Where the kernel shows itself as files ([`Trust::special`]).
 const KERNEL_PLACES: [&str; 3] = ["/proc", "/sys", "/dev"];
 /// The kernel's own file systems, wherever they are mounted ([`Trust::special`]).
@@ -1880,6 +1898,49 @@ mod tests {
             "ntfs-3g"
         );
         assert!(with_mounts.special(&fuse), "the mount itself, as an item");
+    }
+
+    /// The program `pkexec` runs as root is one only root or the user can change: its folders
+    /// and the file itself.
+    #[test]
+    fn only_a_program_nobody_else_can_change_is_run_as_root() {
+        use std::os::unix::fs::PermissionsExt;
+        let me = current_uid();
+        let tmp = tempfile::tempdir().unwrap();
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let program = tmp.path().join("arke");
+        fs::write(&program, b"#!/bin/sh\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(trusted_program(&program, me));
+        assert!(!trusted_program(&program, me + 1), "someone else's");
+        assert!(!trusted_program(&tmp.path().join("missing"), me));
+        assert!(!trusted_program(tmp.path(), me), "not a file");
+
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o757)).unwrap();
+        assert!(!trusted_program(&program, me), "anyone may write to it");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let open = tmp.path().join("open");
+        fs::create_dir(&open).unwrap();
+        let inside = open.join("arke");
+        fs::copy(&program, &inside).unwrap();
+        fs::set_permissions(&inside, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(
+            !trusted_program(&inside, me),
+            "in a folder anyone may write to"
+        );
+
+        let set = std::process::Command::new("setfacl")
+            .args(["-m", "u:65534:rw"])
+            .arg(&program)
+            .status();
+        if set.is_ok_and(|s| s.success()) {
+            assert!(
+                !trusted_program(&program, me),
+                "an ACL lets bob write to it"
+            );
+        }
     }
 
     /// A copy or move of an item someone else owns is refused; the requester's own and root's

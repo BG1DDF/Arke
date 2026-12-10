@@ -51,6 +51,23 @@ fn pkexec() -> Option<&'static Path> {
     PKEXEC.iter().map(Path::new).find(|p| p.is_file())
 }
 
+/// Arke's program, for `pkexec` to run as root: `None` when someone other than root and the
+/// user could change it, or a folder above it ([`admin::trusted_program`]), since they would
+/// then run what they like as root the next time the user says yes. Also `None` once it was
+/// replaced on disk (an update while Arke runs): the new one is another version.
+fn program() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    if admin::trusted_program(&program, admin::current_uid()) {
+        Some(program)
+    } else {
+        log::warn!(
+            "admin: {} could be changed by someone else (or is gone): not run as root",
+            program.display()
+        );
+        None
+    }
+}
+
 /// What [`POLICY_ARG`] does.
 pub(super) fn print_policy() -> ExitCode {
     let mut words: Vec<admin::PolicyWords> = crate::texts::locales()
@@ -87,10 +104,11 @@ pub(super) fn helper(args: &[String]) -> Option<ExitCode> {
 /// Arke isn't root already, the system has `pkexec`, and the paths are on this machine's own
 /// disks, with no share or FUSE mount inside them either (a share has permissions of its own,
 /// root can't see into the user's FUSE mounts, such as GVfs's, and one that stops answering
-/// would hang a helper the user can't stop). Reads only `/proc/self/mountinfo` and looks for
-/// `pkexec`.
+/// would hang a helper the user can't stop). And Arke's program is one nobody else can change
+/// ([`program`]). Reads `/proc/self/mountinfo` and the user database, and looks at the program
+/// and the folders above it.
 pub(super) fn can_elevate(paths: &[PathBuf]) -> bool {
-    if admin::is_root() || pkexec().is_none() {
+    if admin::is_root() || pkexec().is_none() || program().is_none() {
         return false;
     }
     let all = mounts::mounts();
@@ -135,14 +153,14 @@ pub(super) fn run(op: &SettledOp, progress: &Arc<OpProgress>) -> Result<OpOutcom
     let Some(request) = admin::request(op, &t!("fail.into_itself")) else {
         return Err(ShellError::Unsupported);
     };
-    let Some(pkexec) = pkexec() else {
+    let (Some(pkexec), Some(program)) = (pkexec(), program()) else {
         return Err(ShellError::NoAdminPrompt);
     };
     let mut command = Command::new(pkexec);
     // No prompt in the terminal Arke may have been started from: the desktop's agent or none.
     command
         .arg("--disable-internal-agent")
-        .arg(std::env::current_exe()?)
+        .arg(program)
         .arg(admin::HELPER_ARG);
     run_with(command, request, progress, ABANDON_AFTER)
 }
@@ -652,7 +670,7 @@ mod tests {
     fn only_local_places_can_elevate() {
         assert!(!can_elevate(&[PathBuf::from("sftp://host/x")]));
         assert!(!can_elevate(&[PathBuf::from("relative")]));
-        if pkexec().is_some() && !admin::is_root() {
+        if pkexec().is_some() && !admin::is_root() && program().is_some() {
             assert!(can_elevate(&[PathBuf::from("/usr/local")]));
         }
 
