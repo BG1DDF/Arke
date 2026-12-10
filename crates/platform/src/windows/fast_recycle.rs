@@ -70,6 +70,8 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 pub(crate) const VERSION: i64 = 2;
 /// `$I` records looked at to check the bin's layout.
 const PROBE_RECORDS: usize = 8;
+/// How long a delete waits for its drive's bin to be summed the first time.
+const FIRST_SCAN_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Puts `path` in its drive's Recycle Bin directly. Returns where it went (the `$R` item), or
 /// `None` when this path isn't eligible or anything failed before it moved, so the Windows
@@ -302,7 +304,15 @@ impl Drive {
         if nuke {
             return None;
         }
-        let used = tracker().bytes(&bin)?;
+        // A bin not summed yet (its first scan reads every record: minutes for a big bin on a
+        // hard disk) would hold the delete up; this one goes through Windows instead (#1163).
+        let Some(used) = tracker().bytes_within(&bin, FIRST_SCAN_WAIT) else {
+            log::info!(
+                "fast recycle: {} not summed within {FIRST_SCAN_WAIT:?}; through Windows",
+                bin.display()
+            );
+            return None;
+        };
         let unconfirmed = if counted().confirmed() {
             None
         } else {

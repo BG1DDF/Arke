@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arke_core::EntryKind;
 use arke_core::fs::{Fs, WatchEvent};
@@ -25,6 +25,10 @@ use crate::windows::fast_recycle::{HEAD_LEN, Head, VERSION, head};
 
 /// A scan that read at least this many records saves what it knows for the next start.
 const SAVE_AFTER_READS: usize = 64;
+/// A scan saves what it knows every this many records read, so a bin too big to be read before
+/// Arke closes (tens of thousands of items on a hard disk, read at low priority) still gets
+/// further each start instead of starting over (#1163).
+const SAVE_EVERY_READS: usize = 2048;
 
 /// The tracker for the real bins.
 pub(crate) fn tracker() -> &'static Tracker {
@@ -146,6 +150,10 @@ struct Bin {
     ready: Condvar,
 }
 
+/// The first scan of a bin wasn't done by the time asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TimedOut;
+
 /// The bins being kept track of, each with its own thread.
 pub(crate) struct Tracker {
     fs: Arc<dyn Fs>,
@@ -178,6 +186,18 @@ impl Tracker {
         }
         self.forget(&tracked);
         self.bin(bin).wait()
+    }
+
+    /// [`Self::bytes`], waiting for the first scan no longer than `limit`: `None` too when it
+    /// isn't done by then (it goes on in the background, for the next time).
+    pub(crate) fn bytes_within(&self, bin: &Path, limit: Duration) -> Option<u64> {
+        let deadline = Instant::now() + limit;
+        let tracked = self.bin(bin);
+        if let Some(total) = tracked.wait_until(deadline).ok()? {
+            return Some(total);
+        }
+        self.forget(&tracked);
+        self.bin(bin).wait_until(deadline).ok().flatten()
     }
 
     /// The fast path wrote this record: counted now, and not read again when the watcher names
@@ -295,7 +315,7 @@ fn run(fs: &dyn Fs, bin: &Arc<Bin>, cache: Option<&Path>) {
     if let Some(file) = cache {
         bin.load(file);
     }
-    let mut read = bin.scan(fs);
+    let mut read = bin.scan(fs, cache);
     loop {
         if read >= SAVE_AFTER_READS
             && let Some(file) = cache
@@ -306,7 +326,7 @@ fn run(fs: &dyn Fs, bin: &Arc<Bin>, cache: Option<&Path>) {
             return;
         };
         read = if rescan {
-            bin.scan(fs)
+            bin.scan(fs, cache)
         } else {
             bin.refresh(fs, names);
             0
@@ -324,6 +344,18 @@ impl Bin {
         let total = state.total;
         drop(state);
         listed.then_some(total)
+    }
+
+    /// [`Self::wait`] until `deadline`.
+    fn wait_until(&self, deadline: Instant) -> Result<Option<u64>, TimedOut> {
+        let mut state = self.state.lock();
+        while state.listed.is_none() {
+            if self.ready.wait_until(&mut state, deadline).timed_out() && state.listed.is_none() {
+                return Err(TimedOut);
+            }
+        }
+        let listed = state.listed == Some(true);
+        Ok(listed.then_some(state.total))
     }
 
     fn finish_scan(&self, listed: bool) {
@@ -378,7 +410,7 @@ impl Bin {
 
     /// Lists the folder, reads the records not known yet and forgets those gone. Returns how
     /// many it read.
-    fn scan(&self, fs: &dyn Fs) -> usize {
+    fn scan(&self, fs: &dyn Fs, cache: Option<&Path>) -> usize {
         let scan = {
             let mut state = self.state.lock();
             state.scan += 1;
@@ -421,9 +453,16 @@ impl Bin {
                 .collect()
         };
         let read = unknown.len();
-        for (name, stamp) in unknown {
+        for (done, (name, stamp)) in unknown.into_iter().enumerate() {
             if self.state.lock().stopped {
                 return read;
+            }
+            // Records the next start checks again anyway (by their stamp), so a part is safe.
+            if done > 0
+                && done % SAVE_EVERY_READS == 0
+                && let Some(file) = cache
+            {
+                self.save(file);
             }
             if let Some(head) = read_head(fs, &self.path.join(&name)) {
                 let rec = Rec {
@@ -655,6 +694,27 @@ mod tests {
         fs.add_entry(&bin(), entry);
         fs.set_content(bin().join(&name), bytes);
         fs.add_file(&bin(), &format!("$R{tag}"), size);
+    }
+
+    /// A delete that can't wait out a long first scan gives up at the deadline (#1163).
+    #[test]
+    fn waiting_for_the_first_scan_stops_at_the_deadline() {
+        let tracked = Bin {
+            path: bin(),
+            state: Mutex::default(),
+            work: Condvar::new(),
+            ready: Condvar::new(),
+        };
+        let start = Instant::now();
+        assert_eq!(
+            tracked.wait_until(start + Duration::from_millis(50)),
+            Err(TimedOut)
+        );
+        assert!(start.elapsed() >= Duration::from_millis(50));
+        tracked.finish_scan(true);
+        assert_eq!(tracked.wait_until(Instant::now()), Ok(Some(0)));
+        tracked.finish_scan(false);
+        assert_eq!(tracked.wait_until(Instant::now()), Ok(None));
     }
 
     fn fake() -> Arc<FakeFs> {
