@@ -1227,6 +1227,8 @@ pub(super) static ROWS: &[Row] = &[
         files::external_preview_switch,
     )
     .sub()
+    // Sent through a Windows named pipe (`external.rs`), which only Windows has.
+    .when(|_| cfg!(windows))
     .holds(plain!(external_preview_switch, |s| command_words(
         &s.external_preview_switch
     ))),
