@@ -40,8 +40,9 @@
 //!
 //! On Linux `build` makes this machine's architecture (`--arch x86_64|aarch64`):
 //! `arke-<version>-linux-<arch>.tar.gz` and, with nFPM, the .deb, .rpm and Arch packages of the
-//! same program (`packaging/linux/bundle.sh`, see `packaging/linux/README.md`), and copies
-//! install.sh next to them; `publish --prebuilt` uploads the Linux files it finds in dist/.
+//! same program (`packaging/linux/bundle.sh`, see `packaging/linux/README.md`) with its video
+//! host `arke-video-host` beside it, and copies install.sh next to them; `publish --prebuilt`
+//! uploads the Linux files it finds in dist/.
 //!
 //! Both architectures are built unless `--arch` picks one: `arke-<version>.exe` (x64) and
 //! `arke-<version>-arm64.exe`, and with Inno Setup 6.7.4+ installed (or `ISCC` pointing at
@@ -1151,6 +1152,11 @@ fn cmd_build(args: &[String]) -> Result<(String, Vec<PathBuf>)> {
         "--bin",
         "arke",
     ]);
+    // Linux plays Quick Look's videos in a program of its own, which links GStreamer and goes
+    // next to `arke` (crates/video-host).
+    if linux {
+        command.args(["-p", "arke-video-host", "--bin", "arke-video-host"]);
+    }
     for arch in &arches {
         command.args(["--target", arch.target]);
     }

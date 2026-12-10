@@ -111,4 +111,6 @@ jobs:
         env:
           CARGO_TARGET_DIR: target/dist
           TARGET: ${{ matrix.arch }}-unknown-linux-gnu
-        run: cargo build --locked --release -p arke-app --bin arke --target "$TARGET"
+        run: >
+          cargo build --locked --release -p arke-app --bin arke
+          -p arke-video-host --bin arke-video-host --target "$TARGET"

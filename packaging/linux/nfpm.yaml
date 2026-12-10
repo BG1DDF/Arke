@@ -32,6 +32,13 @@ contents:
     expand: true
     file_info:
       mode: 0755
+  # Quick Look's video player (crates/video-host): links GStreamer, which the packages only
+  # recommend; Arke runs without it and shows videos' poster frames.
+  - src: ${ARKE_APP_DIR}/bin/arke-video-host
+    dst: /usr/bin/arke-video-host
+    expand: true
+    file_info:
+      mode: 0755
   - src: ${ARKE_APP_DIR}/share/applications/io.github.koimsurai.Arke.desktop
     dst: /usr/share/applications/io.github.koimsurai.Arke.desktop
     expand: true
@@ -115,6 +122,9 @@ contents:
 # What the program links to (xcb, xkbcommon, xkbcommon-x11; `objdump -p`, NEEDED) and loads when
 # it runs (the Wayland client library and Vulkan; EGL only when Vulkan is missing). The .rpm
 # names the libraries themselves, which Fedora, AlmaLinux and openSUSE all provide.
+# GStreamer is only recommended: arke-video-host links it (its base plugins hold the player,
+# good and libav the usual demuxers and decoders), and without it Quick Look shows videos' poster
+# frames. Fedora's own libav plugin leaves H.264 out; RPM Fusion's has it.
 overrides:
   deb:
     depends:
@@ -128,6 +138,9 @@ overrides:
     recommends:
       - mesa-vulkan-drivers | vulkan-icd
       - libegl1
+      - gstreamer1.0-plugins-base
+      - gstreamer1.0-plugins-good
+      - gstreamer1.0-libav
   rpm:
     depends:
       - libxcb.so.1()(64bit)
@@ -138,6 +151,9 @@ overrides:
     recommends:
       - mesa-vulkan-drivers
       - libEGL.so.1()(64bit)
+      - gstreamer1-plugins-base
+      - gstreamer1-plugins-good
+      - gstreamer1-plugin-libav
   archlinux:
     depends:
       - glibc
@@ -151,6 +167,9 @@ overrides:
     recommends:
       - "vulkan-driver: GPU rendering"
       - "libglvnd: rendering through EGL where Vulkan is missing"
+      - "gst-plugins-base: playing videos in Quick Look"
+      - "gst-plugins-good: playing more kinds of video"
+      - "gst-libav: playing more kinds of video (H.264, H.265...)"
 
 archlinux:
   packager: Koimsurai <132542914+Koimsurai@users.noreply.github.com>

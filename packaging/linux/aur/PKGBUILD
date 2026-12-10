@@ -17,7 +17,10 @@ license=('AGPL-3.0-only')
 depends=('glibc' 'gcc-libs' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'wayland'
          'vulkan-icd-loader')
 optdepends=('vulkan-driver: GPU rendering (mesa, nvidia-utils, ...)'
-            'libglvnd: rendering through EGL where Vulkan is missing')
+            'libglvnd: rendering through EGL where Vulkan is missing'
+            'gst-plugins-base: playing videos in Quick Look'
+            'gst-plugins-good: playing more kinds of video'
+            'gst-libav: playing more kinds of video (H.264, H.265, ...)')
 provides=("$_pkgname")
 conflicts=("$_pkgname")
 # The program is a release build, stripped already.
@@ -30,6 +33,8 @@ sha256sums_aarch64=('SKIP')
 package() {
     cd "$srcdir/arke.app"
     install -Dm755 bin/arke "$pkgdir/usr/bin/arke"
+    # Quick Look's video player: links GStreamer (optdepends); Arke runs without it.
+    install -Dm755 bin/arke-video-host "$pkgdir/usr/bin/arke-video-host"
     install -Dm644 share/applications/io.github.koimsurai.Arke.desktop \
         "$pkgdir/usr/share/applications/io.github.koimsurai.Arke.desktop"
     install -Dm644 share/polkit-1/actions/io.github.koimsurai.Arke.policy \

@@ -40,6 +40,18 @@ fail() {
     echo "smoke-test: $*" >&2
     exit 1
 }
+# The video host is there, and starts (it says how it's used: 2), or can't for want of GStreamer,
+# which the packages only recommend (the loader's 127). Arke runs either way.
+check_video_host() {
+    [ -x "$1" ] || fail "no $1"
+    status=0
+    "$@" --no-such-option 2>/dev/null || status=$?
+    case "$status" in
+        2) echo "$1 starts" ;;
+        127) echo "$1 can't start without GStreamer" ;;
+        *) fail "$1 ended with $status" ;;
+    esac
+}
 # `arke --version` starts and names this build.
 check_version() {
     out=$("$@" --version) || fail "$* --version failed"
@@ -82,6 +94,7 @@ case "$family" in
         ;;
 esac
 check_version arke
+check_video_host /usr/bin/arke-video-host
 # Through /usr/sbin where that is a link to /usr/bin (Arch, Fedora).
 [ "$(readlink -f "$(command -v arke)")" = "$(readlink -f /usr/bin/arke)" ] ||
     fail "arke is $(command -v arke), not /usr/bin/arke"
@@ -120,6 +133,7 @@ as_user $user_env sh "$here/install.sh"
 # shellcheck disable=SC2086
 check_version as_user $user_env "$home/.local/bin/arke"
 [ -x "$home/.local/arke.app/bin/arke" ] || fail "no ~/.local/arke.app/bin/arke"
+check_video_host "$home/.local/arke.app/bin/arke-video-host"
 [ ! -e "$home/.local/arke.app/share/arke/packaged-by" ] || fail "the tarball says it is a package"
 entry="$home/.local/share/applications/$app_id.desktop"
 grep -q "^Exec=$home/.local/arke.app/bin/arke %U\$" "$entry" ||
@@ -141,5 +155,6 @@ case "$family" in
     archlinux) pacman -R --noconfirm arke ;;
 esac
 [ ! -e /usr/bin/arke ] || fail "/usr/bin/arke is still there"
+[ ! -e /usr/bin/arke-video-host ] || fail "/usr/bin/arke-video-host is still there"
 [ ! -e /usr/share/arke/packaged-by ] || fail "/usr/share/arke/packaged-by is still there"
 step "passed"

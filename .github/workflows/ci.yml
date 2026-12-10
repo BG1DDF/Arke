@@ -146,16 +146,18 @@ jobs:
         with:
           shared-key: portable
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # GPUI's Linux platform (for arke-ui) links these system libraries.
+      # GPUI's Linux platform (for arke-ui) links these system libraries, and the video host
+      # (arke-video-host) GStreamer's.
       - name: system libraries
         run: >
           sudo apt-get update && sudo apt-get install -y --no-install-recommends
           libasound2-dev libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev
           libxcb1-dev libvulkan-dev libssl-dev libzstd-dev pkg-config
+          libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - name: check
         run: >
           cargo check --locked -p arke-core -p arke-formats -p arke-notes -p arke-remote
-          -p arke-platform -p arke-ui
+          -p arke-platform -p arke-ui -p arke-video -p arke-video-host
       - name: check the app
         env:
           ARKE_UNPORTED: "1"
@@ -170,7 +172,7 @@ jobs:
           ARKE_UNPORTED: "1"
         run: >
           cargo nextest run --locked --profile ci -p arke-core -p arke-formats
-          -p arke-platform -p arke-app
+          -p arke-platform -p arke-app -p arke-video -p arke-video-host
 
   # The `#[ignore]` tests don't run in `test`. These do: the fast Recycle Bin writes the
   # undocumented `$I` records itself, so a Windows update that changes them must turn this red.

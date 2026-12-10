@@ -3,7 +3,8 @@
 #
 #   packaging/linux/bundle.sh <version> <x86_64|aarch64> <path to the arke program> <out dir>
 #
-# - arke-<version>-linux-<arch>.tar.gz: arke.app/ with bin/arke, the menu entry, the icons and
+# - arke-<version>-linux-<arch>.tar.gz: arke.app/ with bin/arke, bin/arke-video-host (Quick
+#   Look's video player, built beside arke: crates/video-host), the menu entry, the icons and
 #   the license texts. install.sh puts it in ~/.local; Arke updates itself from it (update.rs).
 # - with nFPM on the PATH (or NFPM naming it): the same program as
 #   arke-<version>-linux-<arch>.deb, .rpm and .pkg.tar.zst (nfpm.yaml). Those also hold
@@ -45,6 +46,14 @@ trap 'rm -rf "$work"' EXIT INT TERM
 app="$work/arke.app"
 
 install -Dm755 "$program" "$app/bin/arke"
+# Plays Quick Look's videos with GStreamer, which only it links: without GStreamer it doesn't
+# start and Arke shows videos' poster frames instead. Arke looks for it beside itself.
+video_host="$(dirname "$program")/arke-video-host"
+[ -f "$video_host" ] || {
+    echo "bundle.sh: no $video_host (cargo build -p arke-video-host)" >&2
+    exit 1
+}
+install -Dm755 "$video_host" "$app/bin/arke-video-host"
 "$app/bin/arke" --desktop-entry >"$work/entry.desktop"
 install -Dm644 "$work/entry.desktop" "$app/share/applications/$app_id.desktop"
 # The polkit action for "Continue as administrator" (`arke --admin-helper` as root), for the

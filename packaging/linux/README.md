@@ -22,7 +22,7 @@ the menu entry and icons under `~/.local/share`. Running it again updates or rep
 
 ## Files here
 
-- `bundle.sh`: lays out `arke.app/` (program, menu entry, icons, license texts), makes the tarball
+- `bundle.sh`: lays out `arke.app/` (program, video host, menu entry, icons, license texts), makes the tarball
   and, with [nFPM](https://nfpm.goreleaser.com), the three packages from `nfpm.yaml`.
   `cargo xtask build <channel>` on Linux runs it after compiling and writes the `.sha256` files.
 - `install.sh`: the per-user installer (modelled on Zed's).
@@ -58,11 +58,19 @@ It links to `libxcb`, `libxkbcommon` and `libxkbcommon-x11`, and loads the Wayla
 and Vulkan when it runs (EGL where Vulkan is missing). Every desktop has them; the packages
 depend on them.
 
+Quick Look plays videos in `arke-video-host` (`bin/` beside `arke`), which links GStreamer 1.x
+and nothing else of Arke's needs it. The packages only recommend GStreamer (its base plugins for
+the player, good and libav for the usual formats): without it the host doesn't start, Arke logs
+why once and shows videos' poster frames as before. Fedora's own repositories leave H.264 out
+(RPM Fusion's `gstreamer1-plugin-libav` or the OpenH264 plugin have it); the log names what a
+video lacks. The host also reads videos' details where `ffprobe` isn't installed, and makes
+their thumbnails where the desktop has no video thumbnailer.
+
 ## Updates
 
 Arke's updater takes the tarball for its architecture from the release, checks its minisign
-signature and SHA-256 as it does the Windows exe, and swaps in the program from it
-(`crates/app/src/update.rs`). A program a package installed doesn't update itself: the package's
+signature and SHA-256 as it does the Windows exe, and swaps in the program and its video host
+from it (`crates/app/src/update.rs`). A program a package installed doesn't update itself: the package's
 `/usr/share/arke/packaged-by` (`deb`, `rpm` or `archlinux`) makes Settings › Updates point at
 the package manager instead. A distribution that builds Arke from source says the same at build
 time with `ARKE_PACKAGED_BY=deb|rpm|archlinux|apt|dnf|zypper|pacman`.
