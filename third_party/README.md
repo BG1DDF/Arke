@@ -552,6 +552,22 @@ for (its `CHANGELOG.md` is left out):
   menus. Worth offering upstream. Not kept by `cargo xtask gpui-patches`: compare the copy with
   the crates.io package of the same version by hand. (#795)
 
+## xim-ctext 0.3.0
+
+The COMPOUND_TEXT decoder (MIT) of zed-xim, gpui-pre-linux's X11 input method client, unchanged
+except for:
+
+- `src/lib.rs` `compound_text_to_utf8`: a whole decoder (ASCII and ISO 8859-1 by default, the
+  96-character sets of ISO 8859, GB 2312, JIS X 0208 and KS C 5601 in either half, UTF-8
+  segments, extended segments in a named encoding such as `big5-0`, direction sequences) that
+  turns what it can't read into U+FFFD and never fails; plain UTF-8 without escapes is still read
+  as UTF-8. It read a single UTF-8 or JIS X 0208 segment and failed on the rest, and zed-xim
+  panics when it fails: ibus-x11 writes text through Xlib, which under zh_TW writes Chinese as a
+  `big5-0` extended segment and under other locales as GB 2312, and Latin-1 letters as bare
+  bytes, so typing Chinese (or é) with ibus on X11 ended Arke. Tests in the same file, from what
+  Xlib writes. Worth offering upstream. Not kept by `cargo xtask gpui-patches`: compare the copy
+  with the crates.io package of the same version by hand.
+
 ## gpui-pre 0.3.14
 
 Zed's GPUI (Apache-2.0), unchanged except for:
