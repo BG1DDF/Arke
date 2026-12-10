@@ -174,10 +174,10 @@ pub(crate) fn run_on_file_op_thread<T: Send>(f: impl FnOnce() -> T + Send) -> st
     Ok(f())
 }
 
-/// Whether a program has `path` open so that it can't be changed: never on Linux, whose locks
-/// are advisory (a file open elsewhere is still copied, moved and deleted).
-pub(crate) fn file_in_use(_path: &std::path::Path) -> bool {
-    false
+/// Whether a program has `path` open. Linux locks are advisory, so the file could still be
+/// changed; this tells that someone may still be working on it. Reads `/proc`: background thread.
+pub(crate) fn file_in_use(path: &std::path::Path) -> bool {
+    arke_platform::linux::open_files::is_open(path)
 }
 
 /// Where the file systems are mounted now, from the mount table: the volumes thumbnails go by

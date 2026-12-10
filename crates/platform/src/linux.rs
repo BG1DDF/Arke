@@ -26,6 +26,7 @@ pub mod locale;
 pub mod mime;
 pub mod mount_watch;
 pub mod mounts;
+pub mod open_files;
 pub mod pdf;
 pub mod recent;
 pub mod system;

@@ -1164,14 +1164,20 @@ fn percent_decode(text: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A failure of `path` with `error`, with the system's text without its "(os error N)".
+/// A failure of `path` with `error`, with the system's text without its "(os error N)". A
+/// program file that can't be written because it runs names the programs running it, so the
+/// report can say which to close.
 fn failure(path: PathBuf, error: &io::Error) -> ItemFailure {
     let text = error.to_string();
     let detail = text
         .rfind(" (os error")
         .map_or(text.as_str(), |at| text[..at].trim_end())
         .to_owned();
-    ItemFailure::new(path, reason(error), detail)
+    let mut failure = ItemFailure::new(path, reason(error), detail);
+    if error.raw_os_error() == Some(libc::ETXTBSY) {
+        failure.holders = crate::linux::open_files::holders(&failure.path);
+    }
+    failure
 }
 
 /// Why `error` failed, in the user's words. Linux's error numbers, not Windows' codes

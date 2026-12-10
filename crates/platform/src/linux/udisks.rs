@@ -331,6 +331,27 @@ fn eject_error(error: &zbus::Error) -> EjectError {
     }
 }
 
+/// A file system mounted at `points` is in use: by the programs that have something open there
+/// or run there, as GNOME's "Volume is busy" names them; [`EjectError::Busy`] when none of the
+/// user's own does (another user's program, the kernel's swap or loop device).
+fn busy_by<'a>(points: impl Iterator<Item = &'a PathBuf>) -> EjectError {
+    let mut names: Vec<String> = Vec::new();
+    for point in points {
+        for holder in crate::linux::open_files::holders(point) {
+            if !names.contains(&holder.app) {
+                names.push(holder.app);
+            }
+        }
+    }
+    if names.is_empty() {
+        EjectError::Busy
+    } else {
+        EjectError::BusyBy {
+            name: names.join(", "),
+        }
+    }
+}
+
 /// Whether `error` is UDisks saying the file system was not mounted: unmounting what is already
 /// unmounted is what was asked for.
 fn is_not_mounted(error: &zbus::Error) -> bool {
@@ -350,7 +371,18 @@ pub fn eject(root: &Path) -> Result<(), EjectError> {
     for block in &plan.unmount {
         match call(&bus, block, FILESYSTEM, "Unmount") {
             Err(e) if is_not_mounted(&e) => {}
-            Err(e) => return Err(eject_error(&e)),
+            Err(e) => {
+                return Err(match eject_error(&e) {
+                    EjectError::Busy => busy_by(
+                        model
+                            .blocks
+                            .iter()
+                            .filter(|b| b.path == *block)
+                            .flat_map(|b| &b.mounts),
+                    ),
+                    other => other,
+                });
+            }
             Ok(()) => {}
         }
     }
