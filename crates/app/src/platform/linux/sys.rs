@@ -8,6 +8,8 @@ pub(crate) use super::super::unported::sys::*;
 use crate::shell::WindowRef;
 pub(crate) use arke_platform::linux::gvfs_devices::Gvfs as SystemPortable;
 pub(crate) use arke_platform::linux::locale::{system_display_locale, ui_locale, user_locale_name};
+/// Closes the descriptor of a ring of frames a video host handed over (`video_host.rs`).
+pub(crate) use arke_video::ring::close as close_shared_handle;
 
 /// Linux's one-shot helpers: `arke --desktop-entry` ([`super::shell::DESKTOP_ENTRY_ARG`]) and
 /// `arke --polkit-policy` ([`super::admin::POLICY_ARG`]).

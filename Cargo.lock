@@ -345,6 +345,7 @@ dependencies = [
  "arke-platform",
  "arke-remote",
  "arke-ui",
+ "arke-video",
  "embed-resource",
  "env_logger",
  "flate2",
@@ -508,6 +509,18 @@ dependencies = [
  "unicode-segmentation",
  "windows 0.62.2",
  "x11rb",
+]
+
+[[package]]
+name = "arke-video"
+version = "0.12.2"
+dependencies = [
+ "flume",
+ "libc",
+ "log",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -6857,7 +6870,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8050abb251097357e24aff63ba2c52a6309ecb7d23a5474023df960a02694d8"
 dependencies = [
  "annotate-snippets",
- "base64 0.22.1",
+ "base64 0.23.1",
  "encoding_rs_io",
  "granit-parser",
  "nohash-hasher",

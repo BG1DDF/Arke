@@ -763,6 +763,13 @@ impl Shell for SystemShell {
         Ok(arke_platform::linux::ffprobe::media_details(path))
     }
 
+    /// In `arke-video-host`, GStreamer's player in a process of its own (`video_host.rs`), when
+    /// it is installed next to Arke and no host found GStreamer missing; otherwise Quick Look
+    /// shows the poster frame. Reads no file but the first time.
+    fn open_video(&self, path: &Path, max: (u32, u32)) -> Option<crate::video_host::VideoSession> {
+        crate::video_host::available().then(|| crate::video_host::open(path, 0, max))
+    }
+
     /// What KDE's service menus, Nemo's actions and GNOME Files' scripts have for the items.
     /// Commands that show only with Shift held are Windows': `extended` changes nothing.
     fn shell_menu(

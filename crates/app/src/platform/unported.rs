@@ -9,7 +9,9 @@
 //! listener, a video player) has none here: it is an enum without variants.
 
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "linux"))]
 use std::sync::Arc;
+#[cfg(not(target_os = "linux"))]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::platform::error::PlatformError;
@@ -51,6 +53,7 @@ impl VirtualDrop {
 
 /// A ring of textures a video host draws frames into, as GPUI has it on Windows. Nothing draws
 /// one here: no video plays (`Shell::open_video` finds no player), so none is made.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/video.rs`.
 #[derive(Clone, Debug)]
 pub(crate) struct SharedTexture {
     /// Names the ring.
@@ -65,6 +68,7 @@ pub(crate) struct SharedTexture {
     pub(crate) height: u32,
 }
 
+#[cfg(not(target_os = "linux"))]
 impl SharedTexture {
     /// The texture holding the frame to draw (the tests ask; nothing draws one here).
     #[cfg(test)]
@@ -73,6 +77,7 @@ impl SharedTexture {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 impl PartialEq for SharedTexture {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
@@ -82,6 +87,7 @@ impl PartialEq for SharedTexture {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 impl Eq for SharedTexture {}
 
 /// "Open folders in Arke": no file manager to stand in for here, so nothing is registered,

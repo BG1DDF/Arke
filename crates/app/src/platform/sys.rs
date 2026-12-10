@@ -280,20 +280,19 @@ pub(crate) use super::windows::pdf::render_page as render_pdf_page;
 #[cfg(all(windows, not(test)))]
 pub(crate) use arke_platform::windows::media_info::media_details as read_media_details;
 
-// Video in Quick Look (#37): closing a closed video's texture handles, and the player
-// `video_host.rs` runs in its helper process with the 1 ms timer it plays by (test builds play
-// with a fake player)
+// Video in Quick Look (#37): closing a closed video's handles (Linux: its ring's descriptor), and
+// on Windows the player `video_host.rs` runs in its helper process with the 1 ms timer it plays
+// by (test builds play with a fake player; Linux plays in a program of its own)
 #[cfg(not(windows))]
-pub(crate) use super::port::sys::VideoPlayer;
-#[cfg(not(windows))]
-pub(crate) use super::port::sys::{
-    VideoEvent, VideoOpenRequest, VideoOpened, close_shared_handle, precise_video_timer,
-};
+pub(crate) use super::port::sys::{close_shared_handle, precise_video_timer};
 #[cfg(all(windows, not(test)))]
 pub(crate) use arke_platform::windows::video::Player as VideoPlayer;
+#[cfg(all(windows, not(test)))]
+pub(crate) use arke_platform::windows::video::{
+    OpenRequest as VideoOpenRequest, PlayerEvent as VideoEvent,
+};
 #[cfg(windows)]
 pub(crate) use arke_platform::windows::video::{
-    OpenRequest as VideoOpenRequest, Opened as VideoOpened, PlayerEvent as VideoEvent,
     close_shared_handle, precise_timer as precise_video_timer,
 };
 
