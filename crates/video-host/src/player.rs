@@ -505,9 +505,10 @@ impl Player for GstPlayer {
         while let Some(message) = self.pipeline.bus.pop() {
             match message.view() {
                 gst::MessageView::Eos(_) => {
-                    let early = self
-                        .duration
-                        .is_some_and(|d| self.position.get() < d - EARLY_END);
+                    // Where playback is, not the last frame: the sound may go on after the
+                    // picture ends.
+                    let at = self.position();
+                    let early = self.duration.is_some_and(|d| at < d - EARLY_END);
                     if early && self.fall_back("the video ended early") {
                         continue;
                     }
@@ -539,9 +540,11 @@ impl Player for GstPlayer {
         if let Some(held) = self.held.take() {
             return Some(held);
         }
+        // No frame for a while, though the picture hasn't ended (the sound may outlast it).
         if self.playing.get()
             && self.ring.is_some()
             && self.shown_at.get().elapsed() >= HARDWARE_STALL
+            && !self.pipeline.sink.is_eos()
             && self.fall_back("no frame while playing")
         {
             return None;
