@@ -883,6 +883,10 @@ const SHARED_STATE: &[(&str, &str)] = &[
         "a read of the desktop's settings is under way; never drawn",
     ),
     (
+        "platform/linux/sys.rs READ",
+        "the desktop's fonts were read once; never drawn",
+    ),
+    (
         "platform/linux/takeover.rs LAST_CALL",
         "idle timer of an Arke that only passes calls on; never drawn",
     ),

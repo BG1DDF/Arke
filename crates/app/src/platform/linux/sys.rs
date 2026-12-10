@@ -102,16 +102,24 @@ pub(crate) fn restore_window(window: WindowRef) {
 
 /// Re-reads the desktop's settings Arke follows: its UI and monospace fonts, through the desktop
 /// portal (`arke_platform::linux::desktop`). On a thread of its own, as the portal may be slow to
-/// start or missing; a change shows when each window next syncs its look (on activation).
+/// start or missing; a change shows when each window next syncs its look (on activation). The
+/// first read starts with fontconfig's own fonts, ready before the first window draws, so it never
+/// asks for Windows' fonts.
 pub(crate) fn refresh_ui_settings() {
     /// A read is under way: a second would only answer the same.
     static READING: AtomicBool = AtomicBool::new(false);
+    /// The fonts were read once.
+    static READ: AtomicBool = AtomicBool::new(false);
     if READING.swap(true, Ordering::AcqRel) {
         return;
     }
     let spawned = std::thread::Builder::new()
         .name("desktop-settings".into())
         .spawn(|| {
+            if !READ.swap(true, Ordering::AcqRel) {
+                let fonts = arke_platform::linux::desktop::fontconfig_fonts();
+                crate::theme::set_system_fonts(fonts.ui.as_deref(), fonts.mono.as_deref());
+            }
             let fonts = arke_platform::linux::desktop::fonts();
             if crate::theme::set_system_fonts(fonts.ui.as_deref(), fonts.mono.as_deref()) {
                 log::info!("desktop fonts: {:?}, {:?}", fonts.ui, fonts.mono);
