@@ -25,8 +25,11 @@
 //!   folders and follows no link (`file_ops.rs`).
 //! - Nothing comes from the environment: `pkexec` clears it, and the helper reads only
 //!   `PKEXEC_UID` (who asked), refusing to run without it or as anyone but root.
-//! - Items it makes belong to root, with the usual permissions (umask 022), as with `sudo cp`; a
-//!   move on one file system keeps its owner.
+//! - Items it makes belong to root. New folders and files get the usual permissions (umask
+//!   022). A copy keeps its source's permissions but never write for the group or others
+//!   ([`file_ops::Rules::ROOT`]), since `fchmod` ignores the umask: a world-writable file copied
+//!   into `/etc` must not become a root file anyone may change. A move on one file system keeps
+//!   its owner and permissions, as with `sudo mv`.
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -43,7 +46,7 @@ use std::time::{Duration, SystemTime};
 use arke_core::failure::FailReason;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::file_ops::{self, Bin, Words};
+use super::file_ops::{self, Bin, Rules, Words};
 use crate::error::PlatformError;
 use crate::types::{
     FileOp, Holder, ItemFailure, Landing, OpOutcome, OpProgress, Placed, Seen, SettledOp,
@@ -962,11 +965,13 @@ impl Bin for NoTrash {
     }
 }
 
-/// Runs the checked operation with Linux's own engine.
+/// Runs the checked operation with Linux's own engine, by root's rules ([`Rules::ROOT`]).
 fn perform(op: &SettledOp, progress: &Arc<OpProgress>, words: &Words) -> Outcome {
     let (result, _undo) = match op.op {
-        FileOp::Copy { .. } | FileOp::Move { .. } => file_ops::run_settled(op, progress, words),
-        _ => file_ops::run(&op.op, progress, &NoTrash, words),
+        FileOp::Copy { .. } | FileOp::Move { .. } => {
+            file_ops::run_settled_with(op, progress, words, Rules::ROOT)
+        }
+        _ => file_ops::run_with(&op.op, progress, &NoTrash, words, Rules::ROOT),
     };
     Outcome::of(&result)
 }

@@ -72,6 +72,33 @@ impl Bin for Trash {
     }
 }
 
+/// How an operation treats what it makes: the user's own ([`Rules::USER`]), or run as root for
+/// another user ([`Rules::ROOT`], `admin.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rules {
+    /// The permission bits a copied file may keep. `fchmod` ignores the umask, so this is the
+    /// only limit on what a copy keeps.
+    pub file_mode: u32,
+    /// The same for a copied folder (the sticky bit is the only special one kept).
+    pub folder_mode: u32,
+}
+
+impl Rules {
+    /// The user's own operations: a copy keeps its source's permissions (never set-id), as
+    /// `cp -p` and the desktop's file managers do.
+    pub const USER: Self = Self {
+        file_mode: 0o777,
+        folder_mode: 0o1777,
+    };
+    /// Run as root: a copy belongs to root, so nobody else may write to it, whatever its source
+    /// allowed (a world-writable file from a USB stick or `/tmp`, copied into `/etc`, would
+    /// otherwise let anyone change a file root trusts). The umask the helper runs with (022).
+    pub const ROOT: Self = Self {
+        file_mode: 0o755,
+        folder_mode: 0o1755,
+    };
+}
+
 /// The app's words for failures the system has no text for.
 pub struct Words {
     /// A folder copied or moved into itself, or into a folder inside it.
@@ -87,10 +114,21 @@ pub fn run(
     bin: &dyn Bin,
     words: &Words,
 ) -> (Result<OpOutcome, PlatformError>, Option<Undo>) {
+    run_with(op, progress, bin, words, Rules::USER)
+}
+
+/// [`run`] with `rules` for what it makes.
+pub fn run_with(
+    op: &FileOp,
+    progress: &Arc<OpProgress>,
+    bin: &dyn Bin,
+    words: &Words,
+    rules: Rules,
+) -> (Result<OpOutcome, PlatformError>, Option<Undo>) {
     if matches!(op, FileOp::Copy { .. } | FileOp::Move { .. }) {
-        return run_settled(&SettledOp::unchecked(op.clone()), progress, words);
+        return run_settled_with(&SettledOp::unchecked(op.clone()), progress, words, rules);
     }
-    let mut run = Run::new(progress, words);
+    let mut run = Run::new(progress, words, rules);
     let mut back = Vec::new();
     let mut made = Vec::new();
     let mut cancelled = false;
@@ -143,8 +181,18 @@ pub fn run_settled(
     progress: &Arc<OpProgress>,
     words: &Words,
 ) -> (Result<OpOutcome, PlatformError>, Option<Undo>) {
+    run_settled_with(op, progress, words, Rules::USER)
+}
+
+/// [`run_settled`] with `rules` for what it makes.
+pub fn run_settled_with(
+    op: &SettledOp,
+    progress: &Arc<OpProgress>,
+    words: &Words,
+    rules: Rules,
+) -> (Result<OpOutcome, PlatformError>, Option<Undo>) {
     let is_move = op.is_move();
-    let mut run = Run::new(progress, words);
+    let mut run = Run::new(progress, words, rules);
     run.in_bytes = start(&op.items, is_move, progress);
     let mut made = Vec::new();
     let mut back = Vec::new();
@@ -185,7 +233,7 @@ pub fn undo(
     bin: &dyn Bin,
     words: &Words,
 ) -> Result<OpOutcome, PlatformError> {
-    let mut run = Run::new(progress, words);
+    let mut run = Run::new(progress, words, Rules::USER);
     progress
         .work_total
         .store(undo.len() as u64, Ordering::Relaxed);
@@ -242,6 +290,7 @@ impl From<io::Error> for Fault {
 struct Run<'a> {
     progress: &'a OpProgress,
     words: &'a Words,
+    rules: Rules,
     /// Progress counts bytes (a copy, or a move to another file system), not items.
     in_bytes: bool,
     /// The block reads and writes go through, made the first time one is needed.
@@ -255,10 +304,11 @@ struct Run<'a> {
 }
 
 impl<'a> Run<'a> {
-    fn new(progress: &'a OpProgress, words: &'a Words) -> Self {
+    fn new(progress: &'a OpProgress, words: &'a Words, rules: Rules) -> Self {
         Self {
             progress,
             words,
+            rules,
             in_bytes: false,
             buffer: Vec::new(),
             copied: None,
@@ -558,7 +608,7 @@ impl<'a> Run<'a> {
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
             .open(target)
         {
-            Ok(folder) => keep_attributes(&folder, meta, 0o1777),
+            Ok(folder) => keep_attributes(&folder, meta, self.rules.folder_mode),
             Err(error) => log::debug!("{} can't be opened: {error}", target.display()),
         }
         self.file_done();
@@ -587,7 +637,7 @@ impl<'a> Run<'a> {
         let (temp, mut to) = temp_file(folder)?;
         let written = self.copy_contents(&from, &mut to, meta.len());
         if written.is_ok() {
-            keep_attributes(&to, meta, 0o777);
+            keep_attributes(&to, meta, self.rules.file_mode);
         }
         drop(to);
         let landed =
@@ -1296,8 +1346,8 @@ fn copy_link(src: Src<'_>, target: &Path, replace: bool) -> io::Result<()> {
     })
 }
 
-/// Gives `file` the permissions (within `mask`) and times `meta` has. A file system without them
-/// (FAT, exFAT, many shares) refuses: the copy stands without.
+/// Gives `file` the permissions (within `mask`, [`Rules`]) and times `meta` has. A file system
+/// without them (FAT, exFAT, many shares) refuses: the copy stands without.
 fn keep_attributes(file: &File, meta: &Metadata, mask: u32) {
     let mode = meta.permissions().mode() & mask;
     if let Err(error) = file.set_permissions(fs::Permissions::from_mode(mode)) {
@@ -1611,6 +1661,44 @@ mod tests {
         );
     }
 
+    /// A copy the user makes keeps its source's permissions; one made as root lets nobody else
+    /// write to it, whatever its source allowed: a world-writable file copied into a folder
+    /// root trusts must not become a root-owned file anyone may change.
+    #[test]
+    fn a_copy_as_root_lets_nobody_else_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let open = tmp.path().join("open");
+        fs::create_dir(&open).unwrap();
+        fs::write(open.join("any.txt"), b"x").unwrap();
+        fs::create_dir(open.join("sticky")).unwrap();
+        fs::set_permissions(open.join("any.txt"), fs::Permissions::from_mode(0o777)).unwrap();
+        fs::set_permissions(open.join("sticky"), fs::Permissions::from_mode(0o1777)).unwrap();
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+        let mode = |p: &Path| fs::symlink_metadata(p).unwrap().permissions().mode() & 0o7777;
+
+        let as_user = tmp.path().join("as_user");
+        let as_root = tmp.path().join("as_root");
+        fs::create_dir(&as_user).unwrap();
+        fs::create_dir(&as_root).unwrap();
+        let (result, _) = run(&copy(&[&open], &as_user), &progress(), &no_bin(), &words());
+        assert!(matches!(result, Ok(OpOutcome::Done)), "{result:?}");
+        let (result, _) = run_with(
+            &copy(&[&open], &as_root),
+            &progress(),
+            &no_bin(),
+            &words(),
+            Rules::ROOT,
+        );
+        assert!(matches!(result, Ok(OpOutcome::Done)), "{result:?}");
+
+        assert_eq!(mode(&as_user.join("open")), 0o777);
+        assert_eq!(mode(&as_user.join("open/any.txt")), 0o777);
+        assert_eq!(mode(&as_user.join("open/sticky")), 0o1777);
+        assert_eq!(mode(&as_root.join("open")), 0o755);
+        assert_eq!(mode(&as_root.join("open/any.txt")), 0o755);
+        assert_eq!(mode(&as_root.join("open/sticky")), 0o1755);
+    }
+
     /// The trash of a test that never deletes to it: there is none.
     fn no_bin() -> FakeBin {
         FakeBin {
@@ -1626,7 +1714,7 @@ mod tests {
         let target = tmp.path().join("moved");
         let progress = progress();
         let words = words();
-        let mut run = Run::new(&progress, &words);
+        let mut run = Run::new(&progress, &words, Rules::USER);
         run.in_bytes = true;
         let meta = fs::symlink_metadata(&dir).unwrap();
         // What a rename refused with EXDEV leads to.
@@ -1715,7 +1803,7 @@ mod tests {
         let progress = progress();
         progress.cancel.store(true, Ordering::Relaxed);
         let words = words();
-        let mut run = Run::new(&progress, &words);
+        let mut run = Run::new(&progress, &words, Rules::USER);
         let file = dir.join("a.txt");
         let meta = fs::symlink_metadata(&file).unwrap();
         let copied = run.copy_top(Src::top(&file), &meta, &dest.join("a.txt"), false);
@@ -1921,7 +2009,7 @@ mod tests {
         fs::create_dir(&dest).unwrap();
         let progress = progress();
         let words = words();
-        let mut run = Run::new(&progress, &words);
+        let mut run = Run::new(&progress, &words, Rules::USER);
 
         fs::remove_file(&file).unwrap();
         std::os::unix::fs::symlink(&secret, &file).unwrap();
@@ -1949,7 +2037,7 @@ mod tests {
         let meta = fs::symlink_metadata(&dir).unwrap();
         let progress = progress();
         let words = words();
-        let mut run = Run::new(&progress, &words);
+        let mut run = Run::new(&progress, &words, Rules::USER);
         let mut copied = HashSet::new();
         for path in [
             dir.clone(),

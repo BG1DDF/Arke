@@ -382,6 +382,7 @@ mod tests {
         fs::create_dir(&dest).unwrap();
         fs::set_permissions(&dest, fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(root.join("a.txt"), b"a").unwrap();
+        fs::set_permissions(root.join("a.txt"), fs::Permissions::from_mode(0o666)).unwrap();
         fs::write(root.join("b.txt"), b"b").unwrap();
 
         let copy = SettledOp::unchecked(FileOp::Copy {
@@ -398,6 +399,15 @@ mod tests {
             "progress came back"
         );
         assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"a");
+        let copied = fs::metadata(dest.join("a.txt"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(
+            copied & 0o777,
+            0o644,
+            "nobody else may write to a copy made as root"
+        );
 
         let moved = SettledOp::unchecked(FileOp::Move {
             sources: vec![root.join("b.txt")],
