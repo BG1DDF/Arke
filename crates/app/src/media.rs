@@ -22,7 +22,7 @@
 //! - A big JPEG's thumbnail is often the preview its EXIF block carries, read with the file's
 //!   first 128 KB alone (`arke_core::thumbs::picture_thumbnail`). On a spinning disk the thumbnail
 //!   and folder picture threads read one file at a time ([`DiskTurns`]), still decoding side by
-//!   side.
+//!   side; off Windows, so do the desktop's thumbnailers of videos and PDFs.
 //! - There a JPEG whose thumbnail is bigger than its EXIF preview (extra large icons and up, the
 //!   photo wall) first shows that preview, drawn at the thumbnail's size, from a read of its head;
 //!   every photo wanted gets its preview before any is read whole ([`MediaKind::Preview`]). A
@@ -1096,6 +1096,8 @@ impl MediaStore {
         let videos = {
             let shell = Arc::clone(&services.shell);
             let fs = Arc::clone(&services.fs);
+            #[cfg(not(windows))]
+            let turns = Arc::clone(&turns);
             let tx = tx.clone();
             // Videos Windows had no thumbnail for: not asked again this run (each try can take
             // seconds, and a broken file stays broken). A changed file has a new key. Not when the
@@ -1115,6 +1117,12 @@ impl MediaStore {
                 } else {
                     let mut unavailable = false;
                     let made = thumb_cache().load(&thumb_key, || {
+                        // Elsewhere a thumbnailer of the desktop's reads the file here: on a disk
+                        // that seeks, in its turn, as the pictures are read.
+                        #[cfg(not(windows))]
+                        let turn = turns.turn(&key.path);
+                        #[cfg(not(windows))]
+                        let _turn = turn.as_ref().map(|turn| turn.lock());
                         shell
                             .video_thumbnail(&key.path, key.px.max(1))
                             .unwrap_or_else(|_| {
@@ -1139,6 +1147,8 @@ impl MediaStore {
         };
         let pdfs = {
             let shell = Arc::clone(&services.shell);
+            #[cfg(not(windows))]
+            let turns = Arc::clone(&turns);
             let tx = tx.clone();
             // Rendered in the thumbnail host, like videos: a damaged file can stall or crash the
             // renderer, and the host is ended after a timeout. A failed or unsupported file
@@ -1147,6 +1157,11 @@ impl MediaStore {
             Loader::new("pdf-thumbnail", 2, move |key: &MediaKey| {
                 let mut unavailable = false;
                 let thumb = thumb_cache().load(&key.thumb_key(), || {
+                    // As a video's: a thumbnailer or poppler reads the file, in its disk's turn.
+                    #[cfg(not(windows))]
+                    let turn = turns.turn(&key.path);
+                    #[cfg(not(windows))]
+                    let _turn = turn.as_ref().map(|turn| turn.lock());
                     shell
                         .pdf_thumbnail(&key.path, key.px.max(1))
                         .unwrap_or_else(|_| {

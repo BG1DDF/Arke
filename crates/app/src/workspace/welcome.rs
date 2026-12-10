@@ -351,10 +351,16 @@ impl WelcomePage {
         if let Some(on) = connect.start_menu
             && on != s.start_menu
         {
-            lines.push(setting(t!("settings.start_menu"), on_off(on)));
+            lines.push(setting(
+                t!(super::settings_panel::START_MENU_TITLE),
+                on_off(on),
+            ));
         }
         if connect.autostart != s.autostart {
-            lines.push(setting(t!("settings.autostart"), on_off(connect.autostart)));
+            lines.push(setting(
+                t!(super::settings_panel::AUTOSTART_TITLE),
+                on_off(connect.autostart),
+            ));
         }
         let pins = match &self.pins {
             Pins::Read(list) => list.iter().filter(|(_, on)| *on).count(),
@@ -1196,14 +1202,14 @@ fn connect_checks(connect: Connect, page: &WeakEntity<WelcomePage>) -> AnyElemen
     if let Some(start_menu) = connect.start_menu {
         rows = rows.child(super::report_page::check_row(
             "welcome-start-menu",
-            t!("settings.start_menu"),
+            t!(super::settings_panel::START_MENU_TITLE),
             start_menu,
             toggle(|c| c.start_menu = c.start_menu.map(|on| !on)),
         ));
     }
     rows.child(super::report_page::check_row(
         "welcome-autostart",
-        t!("settings.autostart"),
+        t!(super::settings_panel::AUTOSTART_TITLE),
         connect.autostart,
         toggle(|c| c.autostart = !c.autostart),
     ))

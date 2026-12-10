@@ -1253,6 +1253,21 @@ impl Shell for RemoteShell {
         }
         self.inner.drag_out(paths, offers, image, after_lost_press)
     }
+    fn start_drag_out(
+        &self,
+        paths: &[PathBuf],
+        offers: crate::shell::DragOffers,
+        after_lost_press: bool,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> Option<flume::Receiver<DragOutEnd>> {
+        // As `drag_out`: remote items go as virtual files, which only `drag_out_remote` has.
+        if paths.iter().any(|p| remote(p).is_some()) {
+            return None;
+        }
+        self.inner
+            .start_drag_out(paths, offers, after_lost_press, window, cx)
+    }
     fn drag_out_remote(
         &self,
         items: &Arc<RemoteItems>,

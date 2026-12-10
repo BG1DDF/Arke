@@ -142,9 +142,18 @@ fn path_arg(arg: &std::ffi::OsStr) -> PathBuf {
 }
 
 /// A folder argument: other systems pass arguments whole, with no quoting rules to undo, and its
-/// bytes stay as they are.
+/// bytes stay as they are. On Linux a launcher may pass a `file://` URI (a desktop entry's `%U`,
+/// as when Arke opens folders): its path.
 #[cfg(not(windows))]
 fn path_arg(arg: &std::ffi::OsStr) -> PathBuf {
+    // The desktop entry's `%U` hands over `file://` URIs.
+    #[cfg(target_os = "linux")]
+    if let Some(path) = arg
+        .to_str()
+        .and_then(arke_platform::linux::uri::path_of_uri)
+    {
+        return path;
+    }
     PathBuf::from(arg)
 }
 

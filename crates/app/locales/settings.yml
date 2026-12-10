@@ -2281,6 +2281,28 @@ settings.autostart_desc:
   ru: "Ждет в фоне без окна"
   fr: "Attend en arrière-plan sans fenêtre"
   ko: "창 없이 백그라운드에서 대기합니다"
+settings.autostart_linux:
+  en: "Start when I log in"
+  zh-TW: "登入時啟動"
+  zh-CN: "登录时启动"
+  de: Beim Anmelden starten
+  es: Iniciar al iniciar sesión
+  pt-BR: Iniciar quando eu entrar
+  ja: ログイン時に起動
+  ru: "Запускать при входе в систему"
+  fr: "Démarrer à l'ouverture de session"
+  ko: "로그인할 때 시작"
+settings.start_menu_linux:
+  en: "Show Arke in the application menu"
+  zh-TW: "在應用程式選單顯示 Arke"
+  zh-CN: "在应用程序菜单中显示 Arke"
+  de: Arke im Anwendungsmenü anzeigen
+  es: Mostrar Arke en el menú de aplicaciones
+  pt-BR: Mostrar o Arke no menu de aplicativos
+  ja: アプリケーション メニューに Arke を表示
+  ru: "Показывать Arke в меню приложений"
+  fr: "Afficher Arke dans le menu des applications"
+  ko: "애플리케이션 메뉴에 Arke 표시"
 settings.tray:
   en: "Show icon in the notification area"
   zh-TW: "在通知區域顯示圖示"

@@ -3,13 +3,15 @@
 //! taken from there give way to modules of Linux's own.
 
 mod clipboard;
+mod drag_out;
 mod file_ops;
 pub(crate) mod http;
 mod icons;
 mod instance;
 pub(crate) mod shell;
 pub(crate) mod sys;
+pub(crate) mod takeover;
 mod trash;
 
-pub(crate) use super::unported::{SharedTexture, VirtualDrop, takeover, tray};
+pub(crate) use super::unported::{SharedTexture, VirtualDrop, tray};
 pub(crate) use shell::SystemShell;

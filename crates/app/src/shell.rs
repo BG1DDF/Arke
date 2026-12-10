@@ -913,6 +913,22 @@ pub(crate) trait Shell: Send + Sync + 'static {
         let _ = (paths, offers, image, after_lost_press);
         Ok(DragOutEnd::Finished)
     }
+    /// Starts [`Self::drag_out`] on systems where the drag runs in `window`'s own event loop
+    /// (Linux: Wayland's and X11's drag and drop), so the call can't wait for the drop: how it
+    /// ends comes through the receiver. `None`: the system has no such drag (or it couldn't
+    /// start), and [`Self::drag_out`] runs the drag to its end instead. UI thread, while the
+    /// button is down, outside GPUI's event dispatch.
+    fn start_drag_out(
+        &self,
+        paths: &[PathBuf],
+        offers: DragOffers,
+        after_lost_press: bool,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> Option<flume::Receiver<DragOutEnd>> {
+        let _ = (paths, offers, after_lost_press, window, cx);
+        None
+    }
     /// Whether another program's window is on top of `owner` at the cursor, such as a launcher
     /// toolbar or an always-on-top window: a drag over it belongs to Windows drag and drop even
     /// inside Arke's bounds (#128). UI thread, no file system access.

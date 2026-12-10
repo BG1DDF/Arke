@@ -145,6 +145,19 @@ pub(crate) fn send(req: &Request, timeout: Duration) -> SendOutcome {
     }
 }
 
+/// [`send`] with the activation token `token` instead of this process's own: a request made for
+/// another program (the file manager's bus calls, `takeover.rs`) goes with that program's.
+pub(crate) fn send_with_token(
+    req: &Request,
+    token: Option<String>,
+    timeout: Duration,
+) -> SendOutcome {
+    match endpoint() {
+        Some(endpoint) => send_to(endpoint, req, token, timeout),
+        None => SendOutcome::NoServer,
+    }
+}
+
 fn send_to(
     endpoint: Endpoint,
     req: &Request,

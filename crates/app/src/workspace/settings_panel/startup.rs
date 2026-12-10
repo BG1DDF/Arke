@@ -13,6 +13,19 @@ use super::{Page, SettingsPanel};
 use crate::assets::Icon;
 use crate::settings::StartLocation;
 
+/// The locale keys of the start at login row and the application menu row: each system's own
+/// words ("Windows sign-in" and "Start menu" are not what Linux calls them).
+pub(in crate::workspace) const AUTOSTART_TITLE: &str = if cfg!(windows) {
+    "settings.autostart"
+} else {
+    "settings.autostart_linux"
+};
+pub(in crate::workspace) const START_MENU_TITLE: &str = if cfg!(windows) {
+    "settings.start_menu"
+} else {
+    "settings.start_menu_linux"
+};
+
 /// `row`, dimmed in a portable copy.
 fn unless_portable(row: AnyElement) -> AnyElement {
     needs(!crate::paths::is_portable(), row)
@@ -21,7 +34,7 @@ fn unless_portable(row: AnyElement) -> AnyElement {
 pub(super) fn autostart(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
     unless_portable(card(
         Icon::Bolt,
-        t!("settings.autostart"),
+        t!(AUTOSTART_TITLE),
         Some(t!("settings.autostart_desc")),
         switch("autostart", p.s.autostart, |st| {
             st.autostart = !st.autostart;
@@ -165,7 +178,7 @@ pub(super) fn win_e(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement 
 pub(super) fn start_menu(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
     unless_portable(card(
         Icon::WindowStart,
-        t!("settings.start_menu"),
+        t!(START_MENU_TITLE),
         None,
         switch("start-menu", p.s.start_menu, |st| {
             st.start_menu = !st.start_menu;

@@ -1276,6 +1276,17 @@ dnd.shortcut_name:
   ru: "%{name} — ярлык"
   fr: "%{name} - Raccourci"
   ko: "%{name} - 바로 가기"
+dnd.link_name:
+  en: "Link to %{name}"
+  zh-TW: "%{name} 的連結"
+  zh-CN: "%{name} 的链接"
+  de: "Verknüpfung mit %{name}"
+  es: "Enlace a %{name}"
+  pt-BR: "Link para %{name}"
+  ja: "%{name} へのリンク"
+  ru: "Ссылка на %{name}"
+  fr: "Lien vers %{name}"
+  ko: "%{name}에 대한 링크"
 dnd.shortcut_failed:
   en: "Couldn't create the shortcut: %{error}"
   zh-TW: 無法建立捷徑：%{error}

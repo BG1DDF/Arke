@@ -61,6 +61,7 @@ pub(crate) fn open(
             }),
             window_decorations: Some(crate::chrome::DECORATIONS),
             focus: true,
+            app_id: crate::app_windows::window_app_id(),
             window_min_size: Some(size(px(sc(MIN_WIDTH)), px(sc(MIN_HEIGHT)))),
             window_background: if theme::mica() {
                 gpui::WindowBackgroundAppearance::MicaBackdrop

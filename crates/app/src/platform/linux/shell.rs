@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arke_platform::linux::apps::{self, DesktopEntry};
+use arke_platform::linux::desktop_entry;
 use arke_platform::linux::file_actions::{self, Catalog, Launch, Probe};
 use arke_platform::linux::file_manager;
 use arke_platform::linux::mime::{self, MimeDb};
@@ -407,6 +408,11 @@ impl Shell for SystemShell {
         open_with(&entry, &[path.to_path_buf()])
     }
 
+    /// By the lookup [`Self::open`] goes by: the type's default app is Arke's desktop entry.
+    fn opens_with_arke(&self, path: &Path) -> bool {
+        default_entry(path).is_some_and(|e| e.id == arke_platform::linux::DESKTOP_ID)
+    }
+
     fn open_many(
         &self,
         paths: &[PathBuf],
@@ -583,6 +589,19 @@ impl Shell for SystemShell {
         super::file_ops::undo(undo, progress)
     }
 
+    // Dragging files out to other programs (`drag_out.rs`).
+
+    fn start_drag_out(
+        &self,
+        paths: &[PathBuf],
+        offers: crate::shell::DragOffers,
+        after_lost_press: bool,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> Option<flume::Receiver<crate::shell::DragOutEnd>> {
+        super::drag_out::start(paths, offers, after_lost_press, window, cx)
+    }
+
     // The desktop's clipboard (`clipboard.rs`).
 
     fn set_clipboard_files(&self, files: &ClipboardFiles) -> Result<u32, ShellError> {
@@ -644,6 +663,48 @@ impl Shell for SystemShell {
         px: u32,
     ) -> Option<arke_core::thumbs::Thumbnail> {
         super::icons::icon_resource(path, index, px)
+    }
+
+    /// A video's frame, and what the desktop's other thumbnailers make (fonts, documents...):
+    /// from the shared thumbnail cache, else made by the thumbnailer and kept there
+    /// (`thumbnailer.rs`). Never an error: without a thumbnailer the file has no thumbnail.
+    fn video_thumbnail(
+        &self,
+        path: &Path,
+        max_side: u32,
+    ) -> Result<Option<arke_core::thumbs::Thumbnail>, ShellError> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        Ok(arke_platform::linux::thumbnailer::thumbnail(path, max_side).picture())
+    }
+
+    /// The desktop's PDF thumbnailer's, else the first page from poppler's tools (`pdf.rs`).
+    fn pdf_thumbnail(
+        &self,
+        path: &Path,
+        max_side: u32,
+    ) -> Result<Option<arke_core::thumbs::Thumbnail>, ShellError> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        Ok(arke_platform::linux::pdf::thumbnail(path, max_side))
+    }
+
+    /// With poppler's `pdftoppm` when it is installed (`pdf.rs`); unsupported without it.
+    fn render_pdf(
+        &self,
+        path: &Path,
+        page: u32,
+        max: (u32, u32),
+    ) -> Result<crate::shell::PdfRender, ShellError> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        arke_platform::linux::pdf::render_page(path, page, max).map_err(ShellError::from)
+    }
+
+    /// From FFmpeg's `ffprobe` when it is installed (`ffprobe.rs`); nothing known without it.
+    fn media_details(
+        &self,
+        path: &Path,
+    ) -> Result<Option<arke_core::media_info::MediaDetails>, ShellError> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        Ok(arke_platform::linux::ffprobe::media_details(path))
     }
 
     /// What KDE's service menus, Nemo's actions and GNOME Files' scripts have for the items.
@@ -748,18 +809,23 @@ impl Shell for SystemShell {
         super::clipboard::set_text(text)
     }
 
-    /// In the desktop's file manager, over its bus interface; without one, the folder opened
-    /// with the app that opens folders (not Arke itself).
+    /// In the desktop's file manager, over its bus interface; without one, or when that is Arke
+    /// ("Open folders in Arke", `takeover.rs`), the folder opened with the app that opens folders
+    /// (not Arke itself).
     fn reveal_in_explorer(&self, path: &Path, select: bool) -> Result<(), ShellError> {
-        let asked = if select {
-            file_manager::show_items(&[path.to_path_buf()])
+        if super::takeover::file_manager_is_arke() {
+            log::info!("the bus's file manager is Arke: the folder opens with another app");
         } else {
-            file_manager::show_folders(&[path.to_path_buf()])
-        };
-        let Err(err) = asked else {
-            return Ok(());
-        };
-        log::info!("no file manager on the bus: {err}");
+            let asked = if select {
+                file_manager::show_items(&[path.to_path_buf()])
+            } else {
+                file_manager::show_folders(&[path.to_path_buf()])
+            };
+            let Err(err) = asked else {
+                return Ok(());
+            };
+            log::info!("no file manager on the bus: {err}");
+        }
         let folder = if select {
             path.parent().unwrap_or(path)
         } else {
@@ -768,6 +834,7 @@ impl Shell for SystemShell {
         let own = std::env::current_exe().ok();
         let entry = apps::all_for(MimeDb::system(), mime::DIRECTORY)
             .into_iter()
+            .filter(|e| e.id != arke_platform::linux::DESKTOP_ID)
             .find(|e| {
                 let program = apps::command_lines(e, &[folder.to_path_buf()])
                     .first()
@@ -818,8 +885,145 @@ impl Shell for SystemShell {
         launch(&line, None, &[])
     }
 
+    /// Last access time (`statx`) and the space on disk (`stx_blocks`).
+    fn file_details(&self, path: &Path) -> crate::shell::FileDetails {
+        arke_platform::linux::file_details::details(path)
+    }
+
+    /// The folders bookmarked in the file manager's sidebar (GTK's bookmarks), local ones only.
+    fn quick_access_pinned(&self) -> Option<Vec<PathBuf>> {
+        let config = arke_platform::paths::roaming_root()?;
+        arke_platform::linux::bookmarks::pinned(&config, &arke_platform::paths::home())
+    }
+
+    /// Read-only is the write permission; hidden, system and archive have no place in a Unix
+    /// file's mode, so they succeed without changing anything.
+    fn set_attributes(&self, paths: &[PathBuf], set: u32, clear: u32) -> Result<(), ShellError> {
+        Ok(arke_platform::linux::file_details::set_attributes(
+            paths, set, clear,
+        )?)
+    }
+
+    /// The files in the user's Templates folder, one type each.
+    fn new_file_types(&self) -> crate::shell::NewTypes {
+        let home = arke_platform::paths::home();
+        let dir = arke_platform::paths::roaming_root()
+            .and_then(|config| arke_platform::linux::templates::templates_dir(&home, &config));
+        arke_platform::linux::templates::types(dir.as_deref())
+    }
+
+    fn fill_new_file(&self, path: &Path, fill: &crate::shell::NewFill) -> Result<(), ShellError> {
+        Ok(arke_platform::linux::templates::fill(path, fill)?)
+    }
+
+    /// Symbolic links named "Link to X", as file managers make them.
+    fn create_shortcuts(
+        &self,
+        sources: &[PathBuf],
+        dest: &Path,
+    ) -> Result<Vec<PathBuf>, ShellError> {
+        Ok(arke_platform::linux::links::create_links(
+            sources,
+            dest,
+            |name| t!("dnd.link_name", name = name).into_owned(),
+        )?)
+    }
+
+    /// A symbolic link's target, or the URL of a `.desktop` file of `Type=Link`.
+    fn shortcut_target(&self, path: &Path) -> Option<(PathBuf, bool)> {
+        arke_platform::linux::links::shortcut_target(path)
+    }
+
+    fn recent_files_enabled(&self) -> bool {
+        arke_platform::linux::recent::enabled()
+    }
+
+    fn recent_files(&self, limit: usize) -> Vec<crate::home::RecentFile> {
+        arke_platform::linux::recent::files(limit)
+            .into_iter()
+            .map(|r| crate::home::RecentFile {
+                path: r.path,
+                used: r.used,
+            })
+            .collect()
+    }
+
+    fn remove_recent_file(&self, path: &Path) -> Result<(), ShellError> {
+        Ok(arke_platform::linux::recent::remove(path)?)
+    }
+
+    /// The drive's name from UDisks2, so two partitions of one disk queue together.
+    fn drive_key(&self, path: &Path) -> String {
+        arke_platform::linux::udisks::drive_key(path).unwrap_or_default()
+    }
+
+    fn is_ejectable(&self, root: &Path) -> bool {
+        arke_platform::linux::udisks::is_ejectable(root)
+    }
+
+    fn is_optical(&self, root: &Path) -> bool {
+        arke_platform::linux::udisks::is_optical(root)
+    }
+
+    fn disc_media(&self, root: &Path) -> crate::shell::DiscMedia {
+        arke_platform::linux::udisks::disc_media(root)
+    }
+
+    fn eject_drive(&self, root: &Path) -> Result<(), ShellError> {
+        Ok(arke_platform::linux::udisks::eject(root)?)
+    }
+
+    /// The desktop's own "Open" dialog, through the XDG desktop portal.
+    fn pick_file(
+        &self,
+        request: &crate::shell::PickRequest,
+        _owner: Option<WindowRef>,
+    ) -> Result<Option<PathBuf>, ShellError> {
+        Ok(arke_platform::linux::file_chooser::pick(
+            &arke_platform::linux::file_chooser::Request {
+                title: &request.title,
+                filter_name: &request.filter_name,
+                patterns: &request.patterns,
+                folder: request.folder.as_deref(),
+            },
+        )?)
+    }
+
     /// UTF-8, or the character set of the user's locale when it names another (Big5, EUC-JP...).
     fn decode_ansi(&self, bytes: &[u8]) -> String {
         arke_platform::linux::system::decode_ansi(bytes)
+    }
+
+    /// Start at login: an entry in the user's autostart folder that starts Arke in the
+    /// background.
+    fn set_autostart(&self, on: bool) -> Result<(), ShellError> {
+        debug_assert!(
+            !arke_core::fs::is_ui_thread(),
+            "set_autostart must not run on the UI thread"
+        );
+        Ok(desktop_entry::set_autostart(on)?)
+    }
+
+    /// Arke in the application menu: its desktop entry and icon in the user's data folder.
+    fn set_start_menu(&self, on: bool) -> Result<(), ShellError> {
+        debug_assert!(
+            !arke_core::fs::is_ui_thread(),
+            "set_start_menu must not run on the UI thread"
+        );
+        // The icons are the Windows icon's PNG images; none to remove.
+        let icons = if on {
+            desktop_entry::ico_pngs(
+                include_bytes!("../../../assets/brand/arke.ico"),
+                &desktop_entry::ICON_SIZES,
+            )
+        } else {
+            Vec::new()
+        };
+        Ok(desktop_entry::set_menu_entry(on, &icons)?)
+    }
+
+    /// What the dock and the application menu know Arke's windows by.
+    fn taskbar_app_id(&self) -> Option<String> {
+        Some(desktop_entry::APP_ID.to_owned())
     }
 }

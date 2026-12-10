@@ -510,7 +510,7 @@ pub(super) static ROWS: &[Row] = &[
     Row::new(
         (P::General, G::Startup, 10),
         "autostart",
-        "settings.autostart",
+        startup::AUTOSTART_TITLE,
         startup::autostart,
     )
     .windows()
@@ -1189,7 +1189,7 @@ pub(super) static ROWS: &[Row] = &[
     Row::new(
         (P::Integration, G::WindowsShell, 30),
         "start-menu",
-        "settings.start_menu",
+        startup::START_MENU_TITLE,
         startup::start_menu,
     )
     // The installer made its own shortcut; Arke's would only duplicate it.
