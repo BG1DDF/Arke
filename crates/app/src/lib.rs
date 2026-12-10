@@ -311,6 +311,8 @@ fn app_main(mut args: Args) {
     platform::sys::refresh_ui_settings();
     rust_i18n::set_locale(&platform::sys::ui_locale());
     theme::set_mica_available(use_mica());
+    // On Linux this reads the package's marker file once; the settings page asks while it draws.
+    let _ = update::package_manager();
     // From here any filesystem call on this thread trips a debug assertion.
     arke_core::fs::mark_ui_thread();
 
