@@ -795,6 +795,10 @@ impl Shell for WinShell {
         places
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one ShellExecuteEx call and what it is handed, step by step, timed"
+    )]
     fn open(&self, path: &Path, sort: Option<arke_core::SortSpec>) -> Result<(), ShellError> {
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
@@ -832,6 +836,10 @@ impl Shell for WinShell {
             })
             .and_then(|sort| crate::platform::windows::viewsite::site(path, &sort));
         let prepared = started.elapsed();
+        let class = item
+            .is_none()
+            .then(|| previous_version_class(path))
+            .flatten();
         let mut info = SHELLEXECUTEINFOW {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
             // NOASYNC: return only when done, since this thread exits right after.
@@ -847,7 +855,15 @@ impl Shell for WinShell {
                     SEE_MASK_INVOKEIDLIST
                 } else {
                     0
+                }
+                | if class.is_some() {
+                    windows::Win32::UI::Shell::SEE_MASK_CLASSNAME
+                } else {
+                    0
                 },
+            lpClass: class
+                .as_ref()
+                .map_or(PCWSTR::null(), |c| PCWSTR(c.as_ptr())),
             lpFile: if item.is_some() {
                 PCWSTR::null()
             } else {
@@ -883,9 +899,10 @@ impl Shell for WinShell {
         let done = started.elapsed();
         let (progid, wanted) = handler.unwrap_or((None, false));
         log::info!(
-            "opened {}: handler {progid:?}, view site {wanted}; handler and site {} ms, \
-             ShellExecute {} ms, recent items {} ms",
+            "opened {}: handler {progid:?}, view site {wanted}, by type {}; handler and site {} \
+             ms, ShellExecute {} ms, recent items {} ms",
             path.display(),
+            class.is_some(),
             prepared.as_millis(),
             executed.saturating_sub(prepared).as_millis(),
             done.saturating_sub(executed).as_millis(),
@@ -2687,6 +2704,19 @@ mod tests {
         assert!(!s.contains('%'), "{s}");
         assert!(WinShell.expand_env("~").len() > 3);
     }
+}
+
+/// The file type (`.pdf`) to open a file of a share's previous version as
+/// (`\\nas\share\@GMT-...\plan.pdf`, #1125): Windows takes such a path for a folder and hands it
+/// to the folders' program (Arke, when it opens folders), which can't list it, so its type's
+/// program is named instead. `None` for any other file.
+fn previous_version_class(path: &Path) -> Option<Vec<u16>> {
+    if !arke_core::index::in_previous_version(path) {
+        return None;
+    }
+    let mut dotted = std::ffi::OsString::from(".");
+    dotted.push(path.extension()?);
+    Some(wide(&dotted))
 }
 
 /// Whether a file Arke just opened goes into the Shell's recent documents: not folders and not
