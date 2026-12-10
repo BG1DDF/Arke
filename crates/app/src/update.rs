@@ -174,6 +174,9 @@ const TARBALL_EXTENSION: &str = ".tar.gz";
 /// The program inside a release tarball (`packaging/linux/bundle.sh` lays it out).
 const TARBALL_PROGRAM: &str = "arke.app/bin/arke";
 
+/// The video host inside a release tarball, which goes beside the program (`video_host.rs`).
+const TARBALL_VIDEO_HOST: &str = "arke.app/bin/arke-video-host";
+
 /// Whether a downloaded update is a release tarball rather than the program itself.
 pub(crate) fn is_tarball(path: &Path) -> bool {
     path.file_name()
@@ -595,13 +598,14 @@ pub(crate) fn install(new_exe: &Path) -> Result<PathBuf, UpdateError> {
 /// Puts `new_exe` where `exe` is, keeping the old one as `.old`. The slow copy goes to a file next
 /// to it first, so what's left between the two renames is a moment, not the copy: this also runs
 /// while Windows shuts down, which may end Arke at any point. A release tarball gives its program
-/// ([`TARBALL_PROGRAM`]); the rest of it (icons, menu entry, license texts) is install.sh's.
+/// ([`TARBALL_PROGRAM`]) and the video host beside it ([`TARBALL_VIDEO_HOST`]); the rest of it
+/// (icons, menu entry, license texts) is install.sh's.
 fn swap_in(new_exe: &Path, exe: &Path) -> Result<(), UpdateError> {
     let mut staged = exe.as_os_str().to_owned();
     staged.push(".new");
     let staged = PathBuf::from(staged);
     let copied = if is_tarball(new_exe) {
-        extract_program(new_exe, &staged)
+        extract_program(new_exe, TARBALL_PROGRAM, &staged)
     } else {
         std::fs::copy(new_exe, &staged).map(|_| ())
     };
@@ -621,12 +625,31 @@ fn swap_in(new_exe: &Path, exe: &Path) -> Result<(), UpdateError> {
         let _ = std::fs::remove_file(&staged);
         return Err(UpdateError::Replace(e));
     }
+    if is_tarball(new_exe) {
+        swap_in_video_host(new_exe, exe);
+    }
     let _ = std::fs::remove_file(new_exe);
     Ok(())
 }
 
-/// Writes the program of the release tarball `tarball` to `to`, executable.
-fn extract_program(tarball: &Path, to: &Path) -> std::io::Result<()> {
+/// Puts the tarball's video host beside the program `exe` just put in place, so the two speak
+/// the same protocol. A host running meanwhile keeps the file it started from. A tarball without
+/// one leaves things as they are, and a failure costs only videos (logged).
+fn swap_in_video_host(tarball: &Path, exe: &Path) {
+    let host = exe.with_file_name("arke-video-host");
+    let staged = exe.with_file_name("arke-video-host.new");
+    let placed = extract_program(tarball, TARBALL_VIDEO_HOST, &staged)
+        .and_then(|()| std::fs::rename(&staged, &host));
+    match placed {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => log::warn!("update: can't put the new video host in place: {e}"),
+    }
+    let _ = std::fs::remove_file(&staged);
+}
+
+/// Writes the program `member` of the release tarball `tarball` to `to`, executable.
+fn extract_program(tarball: &Path, member: &str, to: &Path) -> std::io::Result<()> {
     let file = std::fs::File::open(tarball)?;
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
     for entry in archive.entries()? {
@@ -637,7 +660,7 @@ fn extract_program(tarball: &Path, to: &Path) -> std::io::Result<()> {
                 .path()?
                 .components()
                 .filter(|c| *c != std::path::Component::CurDir)
-                .eq(Path::new(TARBALL_PROGRAM).components());
+                .eq(Path::new(member).components());
         if !is_program {
             continue;
         }
@@ -652,7 +675,7 @@ fn extract_program(tarball: &Path, to: &Path) -> std::io::Result<()> {
     }
     Err(std::io::Error::new(
         std::io::ErrorKind::NotFound,
-        format!("{TARBALL_PROGRAM} is not in the download"),
+        format!("{member} is not in the download"),
     ))
 }
 
@@ -1867,8 +1890,8 @@ mod tests {
         );
     }
 
-    /// A tarball update puts only its program in place, executable, keeping the old one as
-    /// `.old` like the exe swap.
+    /// A tarball update puts only its program and video host in place, executable, keeping the
+    /// old program as `.old` like the exe swap.
     #[test]
     fn swaps_in_the_program_of_a_release_tarball() {
         let tmp_dir = tempfile::tempdir().unwrap();
@@ -1881,6 +1904,7 @@ mod tests {
             for (path, data) in [
                 ("./arke.app/share/doc/arke/LICENSE", &b"license"[..]),
                 ("./arke.app/bin/arke", &b"new program"[..]),
+                ("./arke.app/bin/arke-video-host", &b"new host"[..]),
             ] {
                 let mut header = tar::Header::new_gnu();
                 header.set_size(data.len() as u64);
@@ -1891,16 +1915,22 @@ mod tests {
             builder.into_inner().unwrap().finish().unwrap();
         }
         let exe = dir.join("arke");
+        let host = dir.join("arke-video-host");
         std::fs::write(&exe, b"old program").unwrap();
+        std::fs::write(&host, b"old host").unwrap();
         swap_in(&tarball, &exe).unwrap();
         assert_eq!(std::fs::read(&exe).unwrap(), b"new program");
         assert_eq!(std::fs::read(old_path(&exe)).unwrap(), b"old program");
+        assert_eq!(std::fs::read(&host).unwrap(), b"new host");
+        assert!(!dir.join("arke-video-host.new").exists());
         assert!(!tarball.exists());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(&exe).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o755);
+            for program in [&exe, &host] {
+                let mode = std::fs::metadata(program).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o755);
+            }
         }
         // A tarball without the program changes nothing.
         let empty = dir.join("arke-0.15.0-linux-x86_64.tar.gz");
