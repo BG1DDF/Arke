@@ -27,6 +27,7 @@ gstreamer-video = "0.25"
 # The thumbnails it writes, as PNG; the image crate Arke already builds
 image.workspace = true
 log.workspace = true
+parking_lot.workspace = true
 serde_json.workspace = true
 
 [lints]

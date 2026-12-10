@@ -12,6 +12,10 @@
 //! It links GStreamer and Arke doesn't, so Arke starts on systems without GStreamer: there this
 //! program doesn't (the loader can't find GStreamer's libraries), and Arke goes without.
 //! Elsewhere it is a stub that does nothing.
+//!
+//! It logs on its standard error output: warnings, and with `ARKE_VIDEO_HOST_LOG=debug` (which
+//! Arke sets when its own log takes debug lines, and then logs what the host says) what it
+//! plays with, such as the video decoder.
 
 #![cfg_attr(
     all(test, target_os = "linux"),
@@ -20,6 +24,8 @@
 
 #[cfg(target_os = "linux")]
 mod details;
+#[cfg(target_os = "linux")]
+mod hardware;
 #[cfg(target_os = "linux")]
 mod player;
 #[cfg(target_os = "linux")]
@@ -40,6 +46,14 @@ const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[cfg(target_os = "linux")]
 fn linux() -> ExitCode {
+    if log::set_logger(&Stderr).is_ok() {
+        let debug = std::env::var_os("ARKE_VIDEO_HOST_LOG").is_some_and(|v| v == "debug");
+        log::set_max_level(if debug {
+            log::LevelFilter::Debug
+        } else {
+            log::LevelFilter::Warn
+        });
+    }
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
     let rest: Vec<_> = args.collect();
@@ -69,6 +83,25 @@ fn linux() -> ExitCode {
 fn say(text: &str) {
     use std::io::Write as _;
     let _ = writeln!(std::io::stderr(), "{text}");
+}
+
+/// The log: a line per record on the standard error output, which Arke reads (it adds the time).
+#[cfg(target_os = "linux")]
+struct Stderr;
+
+#[cfg(target_os = "linux")]
+impl log::Log for Stderr {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.level() <= log::max_level()
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            say(&format!("{} {}", record.level(), record.args()));
+        }
+    }
+
+    fn flush(&self) {}
 }
 
 /// Starts GStreamer, once; the text says why it can't.

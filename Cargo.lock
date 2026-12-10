@@ -534,6 +534,7 @@ dependencies = [
  "gstreamer-video",
  "image",
  "log",
+ "parking_lot",
  "serde_json",
 ]
 
