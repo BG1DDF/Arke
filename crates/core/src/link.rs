@@ -124,6 +124,7 @@ mod tests {
 
     /// Relative symlinks point from the link's own folder.
     #[test]
+    #[cfg_attr(not(windows), ignore = "written with Windows paths")]
     fn relative_targets_resolve_from_the_link_folder() {
         let link = Path::new(r"C:\work\sub\link");
         assert_eq!(

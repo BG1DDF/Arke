@@ -770,6 +770,7 @@ mod tests {
     /// #470: a drive handed to File Explorer covers its root and every folder on it, not other
     /// drives; each request keeps it handed over, and it lapses after [`HANDOFF_TTL`] without one.
     #[test]
+    #[cfg_attr(not(windows), ignore = "written with Windows paths")]
     fn a_drive_handed_to_explorer_covers_its_folders_while_used() {
         let mut handoff = DriveHandoff::default();
         let t0 = Instant::now();
@@ -1008,6 +1009,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "written with Windows paths")]
     fn test_root_filter_limits_what_is_taken() {
         let root = Path::new(r"C:\Temp\arke-test");
         let inside = Target::Folder(PathBuf::from(r"C:\Temp\arke-test\sub"));
@@ -1022,6 +1024,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "written with Windows paths")]
     fn selected_names_keep_items_of_the_folder() {
         let items = vec![
             r"C:\t\a.txt".to_string(),
@@ -1039,6 +1042,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "written with Windows paths")]
     fn bypass_is_used_once_and_expires() {
         let t0 = Instant::now();
         let mut bypass = Bypass::default();
@@ -1400,6 +1404,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "written with Windows paths")]
     fn a_target_goes_back_once_per_give_back() {
         let mut back = GivenBack::default();
         assert!(!back.take(&Target::RecycleBin));
@@ -1415,6 +1420,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "written with Windows paths")]
     fn launch_target_gives_the_watchers_answer() {
         let disk = |p: &Path| match p.to_str().unwrap_or_default() {
             r"C:\dir" | r"C:\dir\sub" | r"C:\" | r"C:\t.zip\inner" => OnDisk::Folder,
@@ -1506,6 +1512,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "written with Windows paths")]
     fn bypass_holds_without_using_up() {
         let t0 = Instant::now();
         let mut bypass = Bypass::default();

@@ -4,6 +4,7 @@ use super::*;
 use crate::fs::WatchEvent;
 
 #[test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
 fn builds_in_background_then_follows_changes() {
     let fs = FakeFs::new();
     let me = Path::new(r"C:\Users\me");
@@ -48,6 +49,7 @@ fn builds_in_background_then_follows_changes() {
 /// added then is found after a restart that loads the saved index as is (fresh enough, no
 /// walk), whether a periodic checkpoint or the one at quit (`save_changes`) has it.
 #[test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
 fn watched_changes_are_found_after_a_restart() {
     let (dir, cache, _tmp) = temp_cache("watched");
     let me = Path::new(r"C:\Users\me");
@@ -92,6 +94,7 @@ fn watched_changes_are_found_after_a_restart() {
 /// the index has stays gone, and a new folder removed with what it held leaves nothing in
 /// search.
 #[test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
 fn removals_of_what_the_index_never_had_are_dropped() {
     let fs = FakeFs::new();
     let me = Path::new(r"C:\Users\me");
@@ -150,6 +153,7 @@ fn removals_of_what_the_index_never_had_are_dropped() {
 /// #310: renamed to change only the case, reported under the old spelling (which Windows
 /// still finds). Search shows the name it has now, once.
 #[test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
 fn a_case_only_rename_is_found_under_its_new_name() {
     let fs = FakeFs::new();
     let me = Path::new(r"C:\Users\me");
@@ -175,6 +179,7 @@ fn a_case_only_rename_is_found_under_its_new_name() {
 /// but not the old contents, whose records name a parent that no longer exists. None of the
 /// old contents may come back, after catching up or live.
 #[test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
 fn a_folder_replaced_at_the_same_path_leaves_nothing_behind() {
     let (_, cache, _tmp) = temp_cache("replaced");
     let me = Path::new(r"C:\Users\me");
@@ -260,6 +265,7 @@ fn a_folder_replaced_at_the_same_path_leaves_nothing_behind() {
 /// Lost watch events soon after a rebuild schedule one for later instead of being ignored
 /// (until the next daily refresh, changes they hid stayed missing).
 #[test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
 fn lost_watch_events_soon_after_a_rebuild_are_caught_up_later() {
     let fs = FakeFs::new();
     fs.insert_dir(
@@ -283,6 +289,7 @@ fn lost_watch_events_soon_after_a_rebuild_are_caught_up_later() {
 /// listed again to find what left it at most once per wait, not on every change; what left is
 /// still found once the wait is over.
 #[test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
 fn a_folder_changing_all_the_time_is_listed_once_per_wait() {
     let me = Path::new(r"C:\Users\me");
     let big = me.join("big");
