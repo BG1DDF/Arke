@@ -307,8 +307,16 @@ pub(crate) fn open_new_window(path: Option<PathBuf>) {
             }
             command.spawn()
         });
-        if let Err(err) = spawned {
-            log::warn!("failed to open a new window: {err}");
+        match spawned {
+            // Waited for on this thread: it hands the window to this process and ends at once
+            // (or opens it itself, if that fails), and a process nobody waits for stays a zombie
+            // on Linux until this one quits.
+            Ok(mut child) => {
+                if let Err(err) = child.wait() {
+                    log::warn!("new window process: {err}");
+                }
+            }
+            Err(err) => log::warn!("failed to open a new window: {err}"),
         }
     });
 }
