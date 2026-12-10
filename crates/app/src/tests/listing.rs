@@ -920,11 +920,8 @@ fn a_marquee_in_grouped_icons_takes_the_tiles_under_it(cx: &mut TestAppContext) 
         v.pick_icon_size(crate::explorer::IconSize::LADDER[7], cx);
     });
     cx.run_until_parked();
-    // Far down: near the last group.
-    view.update(cx, |v, cx| {
-        v.scroll_to_item_for_test(names.len() - 5);
-        cx.notify();
-    });
+    // Far down: End goes to the last item.
+    cx.simulate_keystrokes("end");
     for _ in 0..3 {
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();

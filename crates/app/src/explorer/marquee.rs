@@ -411,12 +411,6 @@ impl Explorer {
         self.measured.grid_left
     }
 
-    /// Tests: scrolls item `ix` into view, centered.
-    #[cfg(test)]
-    pub(crate) fn scroll_to_item_for_test(&self, ix: usize) {
-        self.scroll_to_index(ix, gpui::ScrollStrategy::Center);
-    }
-
     /// Tests: a marquee selection has started (pressed on empty space).
     #[cfg(test)]
     pub(crate) const fn marquee_started_for_test(&self) -> bool {

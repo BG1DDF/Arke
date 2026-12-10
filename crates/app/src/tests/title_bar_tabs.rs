@@ -489,27 +489,28 @@ fn drag_by(cx: &mut VisualTestContext, selector: &'static str, by: f32) {
     settle(cx);
 }
 
-/// Whether the active page's search box has the keyboard.
-fn page_searching(cx: &mut VisualTestContext, ws: &Entity<Workspace>) -> bool {
-    cx.update(|window, cx| ws.read(cx).page_search_focused_for_test(window, cx))
+/// Whether the keyboard is in a search box, as a screen reader tells it: on a text box named
+/// "Search…".
+fn page_searching(cx: &mut VisualTestContext) -> bool {
+    super::screen::connect(cx);
+    super::screen::Screen::read(cx)
+        .focused()
+        .is_some_and(|n| n.label().starts_with("Search"))
 }
 
 /// Home's search box in the window's title row moves the window when dragged, as a folder's
 /// does there; a small move is still a click into it.
 #[gpui::test]
 fn dragging_homes_search_box_moves_the_window(cx: &mut TestAppContext) {
-    let (ws, _view, cx) = open(cx, 1500.);
+    let (_ws, _view, cx) = open(cx, 1500.);
     open_home(cx, false);
     settle(cx);
     drag_by(cx, "page-search", 20.);
     assert_eq!(cx.window_moves(), 1);
-    assert!(
-        !page_searching(cx, &ws),
-        "the drag doesn't enter the search"
-    );
+    assert!(!page_searching(cx), "the drag doesn't enter the search");
     drag_by(cx, "page-search", 3.);
     assert_eq!(cx.window_moves(), 1, "a small move is a click");
-    assert!(page_searching(cx, &ws), "the click enters the search");
+    assert!(page_searching(cx), "the click enters the search");
 }
 
 /// Settings' search box in the window's title row moves the window when dragged too; once it is
