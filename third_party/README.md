@@ -565,8 +565,11 @@ except for:
   panics when it fails: ibus-x11 writes text through Xlib, which under zh_TW writes Chinese as a
   `big5-0` extended segment and under other locales as GB 2312, and Latin-1 letters as bare
   bytes, so typing Chinese (or é) with ibus on X11 ended Arke. Tests in the same file, from what
-  Xlib writes. Worth offering upstream. Not kept by `cargo xtask gpui-patches`: compare the copy
-  with the crates.io package of the same version by hand.
+  Xlib writes. Upstream: xim-ctext 0.5 decodes the ISO 2022 sets but not extended segments
+  (Riey/xim-rs#64 adds them), and zed-xim still asks for 0.3 and panics on an error
+  (zed-industries/xim-rs#4 returns it instead). Drop this copy once zed-xim takes a version with
+  both. Not kept by `cargo xtask gpui-patches`: compare the copy with the crates.io package of
+  the same version by hand.
 
 ## gpui-pre 0.3.14
 
