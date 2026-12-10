@@ -15,9 +15,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::platform::error::PlatformError;
 use crate::platform::types::OpProgress;
 
+#[cfg(not(target_os = "linux"))] // Ported: `linux/shell.rs`.
 pub(crate) mod shell;
 pub(crate) mod sys;
 
+#[cfg(not(target_os = "linux"))]
 pub(crate) use shell::SystemShell;
 
 /// The files a drop or the clipboard stands for that aren't on disk yet: never read here
@@ -64,7 +66,8 @@ pub(crate) struct SharedTexture {
 }
 
 impl SharedTexture {
-    /// The texture holding the frame to draw.
+    /// The texture holding the frame to draw (the tests ask; nothing draws one here).
+    #[cfg(test)]
     pub(crate) fn current_index(&self) -> usize {
         self.current.load(Ordering::Acquire)
     }
@@ -226,6 +229,7 @@ pub(crate) mod tray {
 
 /// HTTPS GETs: Arke has no HTTP stack of its own, and the system's isn't wired up here, so every
 /// request fails.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/http.rs`.
 pub(crate) mod http {
     use crate::platform::http::HttpError;
 

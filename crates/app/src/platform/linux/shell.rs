@@ -1,5 +1,6 @@
-//! [`Shell`] on Linux: local time, places and mounts, and opening files with their apps are
-//! ported; everything else is still `unported/shell.rs`'s answer, passed on to it.
+//! [`Shell`] on Linux: the freedesktop.org standards (places, mounts, apps, icons, the trash,
+//! file managers' actions), the desktop's clipboard, and Arke's own file operations. What isn't
+//! ported keeps the trait's defaults.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -19,14 +20,13 @@ use arke_platform::linux::user_dirs::{UserDir, user_dir};
 use parking_lot::Mutex;
 use rust_i18n::t;
 
-use super::super::unported::SystemShell as Unported;
 use crate::shell::{
     Access, ClipboardFiles, FileOp, KnownFolder, OpOutcome, OpProgress, Place, PlaceKind,
     SettledOp, Shell, ShellError, ShellMenu, ShellMenuEntry, TypeApp, Undo, WallClock, WindowRef,
     open_groups, short_time_text,
 };
 
-/// The operating system's shell on Linux. What isn't ported yet, [`Unported`] answers.
+/// The operating system's shell on Linux.
 #[derive(Default)]
 pub(crate) struct SystemShell;
 
@@ -517,7 +517,8 @@ impl Shell for SystemShell {
         found: &mut dyn FnMut(Vec<crate::shell::RecycledItem>) -> bool,
     ) -> Result<(), ShellError> {
         debug_assert!(!arke_core::fs::is_ui_thread());
-        super::trash::list(found)
+        super::trash::list(found);
+        Ok(())
     }
 
     fn recycle_restore(
@@ -582,7 +583,7 @@ impl Shell for SystemShell {
         super::file_ops::undo(undo, progress)
     }
 
-    // Not ported yet.
+    // The desktop's clipboard (`clipboard.rs`).
 
     fn set_clipboard_files(&self, files: &ClipboardFiles) -> Result<u32, ShellError> {
         super::clipboard::set_files(files)

@@ -156,6 +156,10 @@ pub(crate) use super::icons::{
 
 /// Runs `f` for a file operation: Arke's own (`file_ops.rs`) need no thread set up for them, so
 /// it runs on this one.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the signature Windows' has, whose thread can fail to start"
+)]
 pub(crate) fn run_on_file_op_thread<T: Send>(f: impl FnOnce() -> T + Send) -> std::io::Result<T> {
     Ok(f())
 }

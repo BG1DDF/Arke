@@ -5,10 +5,10 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
-use std::sync::Arc;
-use std::time::Duration;
 #[cfg(not(target_os = "linux"))]
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+#[cfg(not(target_os = "linux"))]
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arke_core::journal::{Cursor, Journal, JournalCallback};
 use arke_core::net::{NetProbe, Reach};
@@ -16,9 +16,11 @@ use arke_remote::RemoteResult;
 use arke_remote::mtp::{Device, NoDevices, Object, Portable};
 
 use super::VirtualDrop;
+#[cfg(not(target_os = "linux"))]
 use crate::instance::{Asked, Quit, Reply, Request, SendOutcome};
-use crate::platform::error::PlatformError;
-use crate::platform::{DriveEvent, DropEffect};
+use crate::platform::DropEffect;
+#[cfg(not(target_os = "linux"))]
+use crate::platform::{DriveEvent, error::PlatformError};
 use crate::shell::{ShellError, WindowRef};
 
 // ─── The current user, the whole-computer search service and remote places
@@ -143,11 +145,13 @@ pub(crate) fn keyboard_cues_always() -> bool {
 }
 
 /// The double-click time: Windows' default, 500 ms.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn double_click_time() -> Duration {
     Duration::from_millis(500)
 }
 
 /// How long the pointer rests before it counts as hovering: Windows' default, 400 ms.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn mouse_hover_time() -> Duration {
     Duration::from_millis(400)
 }
@@ -178,6 +182,7 @@ pub(crate) fn supports_mica() -> bool {
 }
 
 /// The system's accent color: not read here.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn system_accent() -> Option<u32> {
     None
 }
@@ -220,6 +225,7 @@ pub(crate) fn take_taskbar_identity() {}
 // ─── Process and system
 
 /// Whether background work may run now: nothing here says otherwise.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn background_work_ok() -> bool {
     true
 }
@@ -235,6 +241,7 @@ pub(crate) fn clock() -> arke_core::index_query::Clock {
 }
 
 /// Lowers this thread's I/O priority: left as it is here.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn lower_io_priority() {}
 
 /// Opens `target` in the system's file manager: not supported here.
@@ -253,11 +260,13 @@ pub(crate) fn windows_version() -> Option<(u32, u32, u32)> {
 }
 
 /// Whether the network connection is metered: not known here, so not.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn connection_metered() -> bool {
     false
 }
 
 /// Whether the system is shutting down: not told here.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn shutting_down() -> bool {
     false
 }
@@ -265,6 +274,7 @@ pub(crate) fn shutting_down() -> bool {
 // ─── Drives: no drive letters here, and nothing is known about the disks
 
 /// Whether the drive at `root` is a spinning disk: not known here, so not.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn drive_seeks(_root: &Path) -> bool {
     false
 }
@@ -275,16 +285,19 @@ pub(crate) fn dos_device(_letter: char) -> Option<String> {
 }
 
 /// The fixed drives' roots: no drive letters here.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn fixed_drive_roots() -> Vec<PathBuf> {
     Vec::new()
 }
 
 /// The network drives' roots: no drive letters here.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn network_drive_roots() -> Vec<PathBuf> {
     Vec::new()
 }
 
 /// Whether `path` is on the network: not told here, so not.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn is_network_path(_path: &Path) -> bool {
     false
 }
@@ -369,16 +382,19 @@ pub(crate) fn dropped_with_right_button() -> bool {
 
 /// Runs `f` as the system's file operations need: nothing needs a thread of its own here, so it
 /// runs on this one.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn run_on_file_op_thread<T: Send>(f: impl FnOnce() -> T + Send) -> io::Result<T> {
     Ok(f())
 }
 
 /// Whether a program has `path` open: not told here, so not.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn file_in_use(_path: &Path) -> bool {
     false
 }
 
 /// The HTTP transport for WebDAV: none here, and the log says so.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn webdav_transport() -> Option<Arc<dyn arke_remote::dav::Transport>> {
     log::info!("WebDAV: no HTTP transport on this system yet");
     None
@@ -443,28 +459,34 @@ pub(crate) fn attach_parent_console() -> bool {
 pub(crate) fn end_with_arke(_child: &Child) {}
 
 /// This process's memory use: not read here.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn memory_use() -> Option<(u64, u64, u64, u64)> {
     None
 }
 
 /// Calls `handler` when a crash is about to end the process: not hooked here.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn on_crash(_handler: fn(u32, usize, &str)) {}
 
 /// Whether the process `pid` still runs: not told here, so it counts as running and nothing of
 /// it is cleaned up.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn process_running(_pid: u32) -> bool {
     true
 }
 
 /// Lowers or restores the whole process's priority in the background: left as it is here.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn set_background_priority(_background: bool) {}
 
 /// This thread at background priority: not supported here.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn set_thread_background_priority() -> Result<(), impl std::fmt::Display> {
     Err::<(), _>(PlatformError::Unsupported)
 }
 
 /// Waits for the process `pid` to end: not told here, so it returns at once.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn wait_for_process(_pid: u32, _timeout: Duration) {}
 
 /// `command` starts without any console: consoles aren't the system's here, it is left as it is.
@@ -599,39 +621,47 @@ pub(crate) fn precise_video_timer() {}
 
 /// Holding it makes this process the resident Arke: never held here, so there is no value of
 /// this type.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/instance.rs`.
 pub(crate) enum Listener {}
 
 /// Asks the resident Arke an integration API request: there is none.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/instance.rs`.
 pub(crate) fn ask(_json: &str, _timeout: Duration) -> Asked {
     Asked::NoServer
 }
 
 /// Becomes the resident Arke: not here.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/instance.rs`.
 pub(crate) fn listen() -> Option<Listener> {
     None
 }
 
 /// The program the process `pid` runs: not read here.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn process_exe(_pid: u32) -> Option<PathBuf> {
     None
 }
 
 /// Asks the resident Arke running `exe` to quit: there is none.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/instance.rs`.
 pub(crate) fn quit_resident_of(_exe: &Path, _timeout: Duration) -> Quit {
     Quit::Gone
 }
 
 /// Whether a resident Arke runs: never here.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/instance.rs`.
 pub(crate) fn resident_exists() -> bool {
     false
 }
 
 /// Hands a request to the resident Arke: there is none.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/instance.rs`.
 pub(crate) fn send(_req: &Request, _timeout: Duration) -> SendOutcome {
     SendOutcome::NoServer
 }
 
 /// Serves requests as the resident Arke: no listener exists here to serve with.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/instance.rs`.
 pub(crate) fn serve<R: Into<Reply>>(
     listener: Listener,
     _handler: impl Fn(Request) -> R + Send + 'static,
@@ -663,6 +693,7 @@ pub(crate) fn raw_command_line() -> String {
 // ─── Drives coming and going, the jump list, file types
 
 /// Drives and devices coming and going: not watched here, so the channel is closed at once.
+#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
 pub(crate) fn watch_drives() -> flume::Receiver<DriveEvent> {
     flume::unbounded::<DriveEvent>().1
 }

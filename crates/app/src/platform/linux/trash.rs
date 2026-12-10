@@ -22,11 +22,7 @@ fn recycled(item: TrashedItem) -> Option<RecycledItem> {
         || item.original.to_string_lossy().into_owned(),
         |n| n.to_string_lossy().into_owned(),
     );
-    let from = item
-        .original
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_default();
+    let from = item.original.parent().map_or_default(Path::to_path_buf);
     Some(RecycledItem {
         now: now.to_owned(),
         name,
@@ -38,12 +34,11 @@ fn recycled(item: TrashedItem) -> Option<RecycledItem> {
 }
 
 /// The items of all trashes, handed to `found` as they are read (it returns `false` to stop).
-pub(super) fn list(found: &mut dyn FnMut(Vec<RecycledItem>) -> bool) -> Result<(), ShellError> {
+pub(super) fn list(found: &mut dyn FnMut(Vec<RecycledItem>) -> bool) {
     trash::list_each(&mut |items| {
         let batch: Vec<RecycledItem> = items.into_iter().filter_map(recycled).collect();
         batch.is_empty() || found(batch)
     });
-    Ok(())
 }
 
 /// Puts `items` back where they were deleted from. One that can't go back (something is there
