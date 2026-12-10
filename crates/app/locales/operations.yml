@@ -3410,6 +3410,17 @@ elevate.no_prompt:
   ru: "Эта система не может запросить права администратора (нет pkexec или агента аутентификации polkit)"
   fr: "Ce système ne peut pas demander l'autorisation d'administrateur (pkexec ou un agent d'authentification polkit manque)"
   ko: "이 시스템에서는 관리자 권한을 요청할 수 없습니다 (pkexec 또는 polkit 인증 에이전트가 없음)"
+elevate.not_here:
+  en: "Administrator permission doesn't reach here: it is on a network share or a mounted remote place, or one is mounted inside it"
+  zh-TW: "系統管理員權限無法用在這裡：它位於網路共用資料夾或掛載的遠端位置，或其中掛載了這類位置"
+  zh-CN: "管理员权限无法用于此处：它位于网络共享或已挂载的远程位置，或其中挂载了此类位置"
+  de: "Administratorrechte reichen nicht bis hierher: Es liegt auf einer Netzwerkfreigabe oder einem eingehängten entfernten Ort, oder ein solcher ist darin eingehängt"
+  es: "El permiso de administrador no llega aquí: está en un recurso compartido de red o un lugar remoto montado, o hay uno montado dentro"
+  pt-BR: "A permissão de administrador não alcança este local: ele está em um compartilhamento de rede ou local remoto montado, ou há um montado dentro dele"
+  ja: "管理者の許可はここには及びません: ネットワーク共有やマウントされたリモートの場所にあるか、その中にマウントされています"
+  ru: "Права администратора здесь не действуют: это сетевой ресурс или подключённое удалённое место, либо такое подключено внутри"
+  fr: "L'autorisation d'administrateur ne s'applique pas ici : c'est sur un partage réseau ou un emplacement distant monté, ou l'un d'eux y est monté"
+  ko: "관리자 권한이 여기에는 적용되지 않습니다. 네트워크 공유나 마운트된 원격 위치에 있거나, 그 안에 마운트되어 있습니다"
 elevate.abandoned:
   en: "The operation running as administrator didn't stop when cancelled; Arke stopped waiting for it, and it may still finish"
   zh-TW: "以系統管理員身分執行的作業在取消後沒有停止；Arke 已不再等待，它仍可能完成"

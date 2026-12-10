@@ -100,21 +100,50 @@ pub(super) fn helper(args: &[String]) -> Option<ExitCode> {
     })
 }
 
-/// Whether an operation on `paths` refused for lack of permission could go through as root:
-/// Arke isn't root already, the system has `pkexec`, and the paths are on this machine's own
-/// disks, with no share or FUSE mount inside them either (a share has permissions of its own,
-/// root can't see into the user's FUSE mounts, such as GVfs's, and one that stops answering
-/// would hang a helper the user can't stop). And Arke's program is one nobody else can change
-/// ([`program`]). Reads `/proc/self/mountinfo` and the user database, and looks at the program
-/// and the folders above it.
+/// Whether an operation on `paths` refused for lack of permission could go through as root, as
+/// far as can be told without reading anything (it is asked on the UI thread): Arke isn't root
+/// already, and the paths are local paths, not a remote place's. The rest, which needs the disk
+/// (`pkexec` there, Arke's program safe to run as root, no share or FUSE mount on the way), is
+/// checked by [`run`] on the job's thread before anything asks for permission.
 pub(super) fn can_elevate(paths: &[PathBuf]) -> bool {
-    if admin::is_root() || pkexec().is_none() || program().is_none() {
-        return false;
+    !admin::is_root()
+        && paths
+            .iter()
+            .all(|path| path.is_absolute() && !arke_core::remote::is_remote(path))
+}
+
+/// The paths of `op` as the explorer offers it for elevation, for the checks [`can_elevate`]
+/// leaves to [`run`].
+fn op_paths(op: &FileOp) -> Vec<&Path> {
+    match op {
+        FileOp::Copy { sources, dest } | FileOp::Move { sources, dest } => sources
+            .iter()
+            .chain(std::iter::once(dest))
+            .map(PathBuf::as_path)
+            .collect(),
+        FileOp::Delete { paths, .. } => paths.iter().map(PathBuf::as_path).collect(),
+        FileOp::Rename { path, .. } => vec![path],
+        FileOp::RenameMany { items } => items.iter().map(|(p, _)| p.as_path()).collect(),
+        FileOp::NewFolder { parent, .. } | FileOp::NewFile { parent, .. } => vec![parent],
     }
-    let all = mounts::mounts();
-    paths.iter().all(|path| {
-        path.is_absolute() && !arke_core::remote::is_remote(path) && on_local_disks(path, &all)
-    })
+}
+
+/// The paths of `op` administrator permission doesn't reach: on a share or a FUSE mount, or
+/// with one mounted inside (a share has permissions of its own, root can't see into the user's
+/// FUSE mounts, such as GVfs's, and one that stops answering would hang a helper the user can't
+/// stop). Each fails as refused, saying why, and nothing asks for permission.
+fn out_of_reach(op: &FileOp, all: &[mounts::Mount]) -> Vec<ItemFailure> {
+    op_paths(op)
+        .into_iter()
+        .filter(|path| !on_local_disks(path, all))
+        .map(|path| {
+            ItemFailure::new(
+                path.to_path_buf(),
+                FailReason::AccessDenied,
+                t!("elevate.not_here").into_owned(),
+            )
+        })
+        .collect()
 }
 
 /// Whether `path`, and everything mounted inside it, is on this machine's own disks: no share
@@ -127,7 +156,9 @@ fn on_local_disks(path: &Path, all: &[mounts::Mount]) -> bool {
 
 /// Runs `op` as root: `pkexec` asks for permission, then the helper runs it, its progress going
 /// to `progress`; setting `progress.cancel` stops it before the next item (or, while the prompt
-/// is up, ends the prompt). Background thread.
+/// is up, ends the prompt). Before anything asks: paths administrator permission doesn't reach
+/// fail as refused ([`out_of_reach`]), and without `pkexec`, or with a program of Arke's others
+/// could change ([`program`]), it fails as [`ShellError::NoAdminPrompt`]. Background thread.
 pub(super) fn run(op: &SettledOp, progress: &Arc<OpProgress>) -> Result<OpOutcome, ShellError> {
     debug_assert!(
         !arke_core::fs::is_ui_thread(),
@@ -153,6 +184,10 @@ pub(super) fn run(op: &SettledOp, progress: &Arc<OpProgress>) -> Result<OpOutcom
     let Some(request) = admin::request(op, &t!("fail.into_itself")) else {
         return Err(ShellError::Unsupported);
     };
+    let failed = out_of_reach(&op.op, &mounts::mounts());
+    if !failed.is_empty() {
+        return Err(ShellError::Items { failed });
+    }
     let (Some(pkexec), Some(program)) = (pkexec(), program()) else {
         return Err(ShellError::NoAdminPrompt);
     };
@@ -741,7 +776,7 @@ mod tests {
     fn only_local_places_can_elevate() {
         assert!(!can_elevate(&[PathBuf::from("sftp://host/x")]));
         assert!(!can_elevate(&[PathBuf::from("relative")]));
-        if pkexec().is_some() && !admin::is_root() && program().is_some() {
+        if !admin::is_root() {
             assert!(can_elevate(&[PathBuf::from("/usr/local")]));
         }
 
@@ -768,5 +803,43 @@ mod tests {
             "on a share"
         );
         assert!(!on_local_disks(Path::new("/srv"), &all), "FUSE inside");
+
+        // What can't be reached fails as refused, saying why, before anything asks.
+        let copy = FileOp::Copy {
+            sources: vec![
+                PathBuf::from("/srv/disk/a"),
+                PathBuf::from("/srv/chroot/nas/b"),
+            ],
+            dest: PathBuf::from("/srv/chroot/etc"),
+        };
+        let failed = out_of_reach(&copy, &all);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].path, Path::new("/srv/chroot/nas/b"));
+        assert_eq!(failed[0].reason, FailReason::AccessDenied);
+        assert_eq!(failed[0].detail, t!("elevate.not_here"));
+    }
+
+    /// `can_elevate` is asked on the UI thread, so it reads nothing (`Shell::can_elevate`):
+    /// whatever needs the disk is left to `run`, on the job's thread.
+    #[test]
+    fn can_elevate_reads_nothing() {
+        let source = include_str!("admin.rs");
+        let start = source
+            .find("pub(super) fn can_elevate(")
+            .expect("can_elevate is here");
+        let body = &source[start..];
+        let body = &body[..body.find("\n}\n").expect("its end")];
+        for reads in [
+            "mounts::",
+            "pkexec(",
+            "program(",
+            "trusted_program",
+            "std::fs",
+            "metadata",
+            "current_exe",
+            "Command",
+        ] {
+            assert!(!body.contains(reads), "can_elevate calls {reads}");
+        }
     }
 }
