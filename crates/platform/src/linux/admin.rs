@@ -20,9 +20,11 @@
 //!   ([`MAX_REQUEST`], [`MAX_ITEMS`]); a settled copy or move only places items from its sources
 //!   into its destination ([`settle`]).
 //! - Every folder an item is looked up through, links resolved, may only be changed by root or
-//!   the user who asked ([`place_failures`]): nobody else can swap a folder on the way for a link
-//!   while the operation runs. Inside the items, the engine reads and deletes through open
-//!   folders and follows no link (`file_ops.rs`).
+//!   the user who asked ([`place_failures`]): by its mode (a group only theirs) and its access
+//!   control list. Nobody else can swap a folder on the way for a link while the operation runs,
+//!   so the engine's lookups by path, after the check, go where the check went. Inside the
+//!   items, the engine reads and deletes through open folders and follows no link
+//!   (`file_ops.rs`).
 //! - Nothing comes from the environment: `pkexec` clears it, and the helper reads only
 //!   `PKEXEC_UID` (who asked), refusing to run without it or as anyone but root.
 //! - Items it makes belong to root. New folders and files get the usual permissions (umask
@@ -754,22 +756,170 @@ impl Trust {
         meta.uid() == 0 || meta.uid() == self.uid
     }
 
-    /// Whether someone else may write to the folder `meta`: anyone, or a group that isn't root's
-    /// or the requester's own.
-    fn shared(&self, meta: &std::fs::Metadata) -> bool {
-        let group_ok = meta.gid() == 0 || Some(meta.gid()) == self.private_gid;
-        meta.mode() & 0o002 != 0 || (meta.mode() & 0o020 != 0 && !group_ok)
+    /// Whether someone else may write to the folder `meta` at `path`: anyone, a group that isn't
+    /// root's or the requester's own, or someone its access control list names
+    /// ([`acl_lets_others_write`]).
+    fn shared(&self, path: &Path, meta: &std::fs::Metadata) -> bool {
+        let group_ok = self.trusted_group(meta.gid());
+        meta.mode() & 0o002 != 0
+            || (meta.mode() & 0o020 != 0 && !group_ok)
+            || (meta.is_dir() && self.acl_shared(path))
     }
 
-    /// Whether only root and the requester can change what is in the folder `meta`: it is theirs
-    /// and nobody else may write to it, or it is sticky, so what is theirs in it stays.
-    fn trusts(&self, meta: &std::fs::Metadata) -> bool {
-        self.owns(meta) && (!self.shared(meta) || meta.mode() & libc::S_ISVTX != 0)
+    /// Whether only root and the requester can change what is in the folder `meta` at `path`: it
+    /// is theirs and nobody else may write to it, or it is sticky, so what is theirs in it stays.
+    fn trusts(&self, path: &Path, meta: &std::fs::Metadata) -> bool {
+        self.owns(meta) && (!self.shared(path, meta) || meta.mode() & libc::S_ISVTX != 0)
+    }
+
+    fn trusted_user(&self, uid: u32) -> bool {
+        uid == 0 || uid == self.uid
+    }
+
+    fn trusted_group(&self, gid: u32) -> bool {
+        gid == 0 || Some(gid) == self.private_gid
+    }
+
+    /// Whether the folder at `path` has an access control list that lets someone else write.
+    /// One that can't be read is taken as letting them (a file system without them says so,
+    /// and has none).
+    fn acl_shared(&self, path: &Path) -> bool {
+        match access_acl(path) {
+            Ok(None) => false,
+            Ok(Some(acl)) => acl_lets_others_write(
+                &acl,
+                |uid| self.trusted_user(uid),
+                |gid| self.trusted_group(gid),
+            ),
+            Err(error) => {
+                log::warn!("admin: {}'s ACL unreadable: {error}", path.display());
+                true
+            }
+        }
     }
 }
 
+/// The POSIX access ACL of `path` (not followed), as the kernel stores it in the
+/// `system.posix_acl_access` attribute; `None` when it has none, or its file system has none.
+fn access_acl(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    let name = c"system.posix_acl_access";
+    // A header and 8 bytes an entry: room for 4096 entries, more than ext4 stores.
+    let mut value = vec![0u8; 4 + 8 * 4096];
+    // SAFETY: `path` and `name` are NUL-terminated, and `value` is writable for its length.
+    let read = unsafe {
+        libc::lgetxattr(
+            path.as_ptr(),
+            name.as_ptr(),
+            value.as_mut_ptr().cast(),
+            value.len(),
+        )
+    };
+    let Ok(read) = usize::try_from(read) else {
+        let error = io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ENODATA | libc::EOPNOTSUPP) => Ok(None),
+            _ => Err(error),
+        };
+    };
+    value.truncate(read);
+    Ok(Some(value))
+}
+
+/// Whether the ACL `acl` (the kernel's `posix_acl_xattr` form: a version, then tag, permissions
+/// and id per entry) lets a user or group other than the trusted ones write: a named user or
+/// group entry with write that its mask leaves. The owner, owning group and others are the mode's
+/// bits, checked on their own. One that can't be read lets them.
+fn acl_lets_others_write(
+    acl: &[u8],
+    trusted_user: impl Fn(u32) -> bool,
+    trusted_group: impl Fn(u32) -> bool,
+) -> bool {
+    const VERSION: u32 = 2;
+    const USER: u16 = 0x02;
+    const GROUP: u16 = 0x08;
+    const MASK: u16 = 0x10;
+    const WRITE: u16 = 0x02;
+    let Some((header, body)) = acl.split_first_chunk::<4>() else {
+        return true;
+    };
+    let (entries, rest) = body.as_chunks::<8>();
+    if u32::from_le_bytes(*header) != VERSION || !rest.is_empty() {
+        return true;
+    }
+    let entries: Vec<(u16, u16, u32)> = entries
+        .iter()
+        .map(|e| {
+            (
+                u16::from_le_bytes([e[0], e[1]]),
+                u16::from_le_bytes([e[2], e[3]]),
+                u32::from_le_bytes([e[4], e[5], e[6], e[7]]),
+            )
+        })
+        .collect();
+    let mask = entries
+        .iter()
+        .find(|(tag, ..)| *tag == MASK)
+        .map_or(0o7, |(_, perm, _)| *perm);
+    entries.iter().any(|&(tag, perm, id)| {
+        let named = match tag {
+            USER => !trusted_user(id),
+            GROUP => !trusted_group(id),
+            _ => false,
+        };
+        named && perm & mask & WRITE != 0
+    })
+}
+
+/// Whether some user other than `uid` has `gid` as their primary group, in the users the
+/// system can list (`/etc/passwd`, and the directories set up to list theirs). The listing is
+/// one for the whole process: one at a time.
+fn others_have_group(uid: u32, gid: u32) -> bool {
+    static LISTING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _listing = LISTING.lock();
+    let mut buffer = vec![0u8; 16 * 1024];
+    let mut others = false;
+    // SAFETY: `setpwent` has no preconditions; the listing is ours while `LISTING` is held.
+    unsafe { libc::setpwent() };
+    loop {
+        // SAFETY: an all-zero `passwd` is a valid value (null pointers, zero ids) to be filled in.
+        let mut user: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found = std::ptr::null_mut();
+        // SAFETY: every pointer is valid for the call, and `buffer` for its whole length.
+        let status = unsafe {
+            libc::getpwent_r(
+                &raw mut user,
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                &raw mut found,
+            )
+        };
+        if status == libc::ERANGE && buffer.len() < 1024 * 1024 {
+            buffer.resize(buffer.len() * 4, 0);
+            continue;
+        }
+        if status != 0 || found.is_null() {
+            // The end of the list (ENOENT), or a listing that failed: whose group it is then
+            // isn't known, so it isn't the requester's alone.
+            others |= status != libc::ENOENT && status != 0;
+            break;
+        }
+        if user.pw_gid == gid && user.pw_uid != uid {
+            others = true;
+            break;
+        }
+    }
+    // SAFETY: `endpwent` has no preconditions.
+    unsafe { libc::endpwent() };
+    others
+}
+
 /// The group of `uid`'s own, as systems that give every user one have it: their primary group,
-/// named after them, with nobody else in it. Read from the system's user and group databases.
+/// named after them, with nobody else in it (no members listed but them, and no other user's
+/// primary group). Read from the system's user and group databases. A user a directory service
+/// won't list (LDAP or AD without enumeration) can't be seen: if their primary group were the
+/// requester's, it would still pass.
 fn private_group(uid: u32) -> Option<u32> {
     let mut buffer = vec![0u8; 16 * 1024];
     // SAFETY: an all-zero `passwd` is a valid value (null pointers, zero ids) to be filled in.
@@ -828,7 +978,7 @@ fn private_group(uid: u32) -> Option<u32> {
         // SAFETY: the list goes on to its null entry, which hasn't been reached yet.
         member = unsafe { member.add(1) };
     }
-    Some(gid)
+    (!others_have_group(uid, gid)).then_some(gid)
 }
 
 /// Whether the folder at `path` is found through folders that only root or the requester can
@@ -837,11 +987,9 @@ fn private_group(uid: u32) -> Option<u32> {
 /// `EPERM` when not, or the error that stopped the lookup.
 fn trusted_folder(path: &Path, trust: &Trust) -> Result<(), io::Error> {
     let ours = |meta: &std::fs::Metadata| trust.owns(meta);
-    let shared = |meta: &std::fs::Metadata| trust.shared(meta);
-    let trusted = |meta: &std::fs::Metadata| trust.trusts(meta);
     let refused = || Err(io::Error::from_raw_os_error(libc::EPERM));
     let root = std::fs::symlink_metadata("/")?;
-    if !trusted(&root) {
+    if !trust.trusts(Path::new("/"), &root) {
         return refused();
     }
     // Names still to look up, last first; links put theirs in front.
@@ -869,7 +1017,7 @@ fn trusted_folder(path: &Path, trust: &Trust) -> Result<(), io::Error> {
         let meta = std::fs::symlink_metadata(&next)?;
         // In a folder others may write to (sticky), only what belongs to root or the requester
         // stays where it is.
-        if shared(&at_meta) && !ours(&meta) {
+        if trust.shared(&at, &at_meta) && !ours(&meta) {
             return refused();
         }
         if meta.file_type().is_symlink() {
@@ -892,7 +1040,7 @@ fn trusted_folder(path: &Path, trust: &Trust) -> Result<(), io::Error> {
         if !meta.is_dir() {
             return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
         }
-        if !trusted(&meta) {
+        if !trust.trusts(&next, &meta) {
             return refused();
         }
         at = next;
@@ -1465,6 +1613,95 @@ mod tests {
             "sticky, and mine"
         );
         assert!(trusted_folder(&tmp.path().join("missing"), &trust).is_err());
+    }
+
+    /// An ACL entry that lets another user or group write makes a folder shared, whatever its
+    /// mode says, unless its mask takes the write away; so does an ACL that can't be read.
+    #[test]
+    fn acls_that_let_others_write_are_seen() {
+        use std::os::unix::fs::PermissionsExt;
+        let acl = |entries: &[(u16, u16, u32)]| {
+            let mut bytes = 2u32.to_le_bytes().to_vec();
+            for (tag, perm, id) in entries {
+                bytes.extend(tag.to_le_bytes());
+                bytes.extend(perm.to_le_bytes());
+                bytes.extend(id.to_le_bytes());
+            }
+            bytes
+        };
+        let (user_obj, user, group_obj, group, mask, other) = (1, 2, 4, 8, 0x10, 0x20);
+        let me = |uid: u32| uid == 0 || uid == 1000;
+        let mine = |gid: u32| gid == 0 || gid == 1000;
+        let with = |named: (u16, u16, u32), mask_perm: u16| {
+            acl(&[
+                (user_obj, 7, u32::MAX),
+                named,
+                (group_obj, 5, u32::MAX),
+                (mask, mask_perm, u32::MAX),
+                (other, 5, u32::MAX),
+            ])
+        };
+        assert!(acl_lets_others_write(&with((user, 7, 1234), 7), me, mine));
+        assert!(acl_lets_others_write(&with((group, 2, 1234), 7), me, mine));
+        assert!(
+            !acl_lets_others_write(&with((user, 7, 1234), 5), me, mine),
+            "masked"
+        );
+        assert!(
+            !acl_lets_others_write(&with((user, 5, 1234), 7), me, mine),
+            "read only"
+        );
+        assert!(
+            !acl_lets_others_write(&with((user, 7, 1000), 7), me, mine),
+            "the requester"
+        );
+        assert!(
+            !acl_lets_others_write(&with((group, 7, 0), 7), me, mine),
+            "root's group"
+        );
+        assert!(
+            acl_lets_others_write(b"\x02\0\0\0\x01", me, mine),
+            "unreadable"
+        );
+        assert!(
+            acl_lets_others_write(b"\x01\0\0\0", me, mine),
+            "another version"
+        );
+
+        // A real folder, where the file system has ACLs and `setfacl` is there.
+        let tmp = tempfile::tempdir().unwrap();
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = tmp.path().join("dir");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let trust = Trust {
+            uid: current_uid(),
+            private_gid: None,
+        };
+        assert!(trusted_folder(&dir, &trust).is_ok());
+        let set = std::process::Command::new("setfacl")
+            .args(["-m", "u:65534:rwx"])
+            .arg(&dir)
+            .status();
+        if set.is_ok_and(|s| s.success()) {
+            let refused = trusted_folder(&dir, &trust).unwrap_err();
+            assert_eq!(
+                refused.raw_os_error(),
+                Some(libc::EPERM),
+                "bob may rename in it"
+            );
+        }
+    }
+
+    /// The requester's own group is only theirs when no other user has it as their primary
+    /// group: root's is root's, never anyone else's.
+    #[test]
+    fn a_group_another_user_has_is_not_private() {
+        assert!(others_have_group(u32::MAX - 1, 0));
+        let me = current_uid();
+        if let Some(gid) = Trust::of(me).private_gid {
+            assert!(!others_have_group(me, gid));
+        }
     }
 
     /// The policy names the helper and keeps the password a few minutes; its words are escaped.
