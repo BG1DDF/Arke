@@ -106,6 +106,9 @@ pub(crate) use super::windows::{connection_metered, shutting_down};
 pub(crate) use super::unported::sys::drive_seeks;
 #[cfg(not(windows))]
 pub(crate) use super::unported::sys::{dos_device, fixed_drive_roots, network_drive_roots};
+// Where file systems are mounted, the volumes thumbnails go by where there are no drive letters
+#[cfg(not(windows))]
+pub(crate) use super::unported::sys::mount_points;
 #[cfg(windows)]
 pub(crate) use super::windows::eject::seeks as drive_seeks;
 #[cfg(windows)]
