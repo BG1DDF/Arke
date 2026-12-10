@@ -290,7 +290,7 @@ fn the_picture_stays_while_the_next_one_loads(cx: &mut TestAppContext) {
     );
     // Joined, not written out: the items' paths as the folder's listing makes them everywhere.
     for name in ["a", "b"] {
-        fs.set_content(&Path::new(r"C:\q").join(format!("{name}.png")), png.clone());
+        fs.set_content(Path::new(r"C:\q").join(format!("{name}.png")), png.clone());
     }
     let (view, cx) = setup(cx, Arc::clone(&fs), Arc::new(FakeShell::default()), r"C:\q");
     wait_until(cx, &view, "load", loaded(r"C:\q"));
