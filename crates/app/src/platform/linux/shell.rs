@@ -207,6 +207,34 @@ fn open_with(entry: &DesktopEntry, files: &[PathBuf]) -> Result<(), ShellError> 
     Ok(())
 }
 
+/// Hands `uri`, a place Arke doesn't show (`smb://server/share`, `network:///`, `recent:///`), to
+/// the desktop's other file manager, the first that opens folders after Arke (GNOME Files, Dolphin,
+/// Nemo...), as Windows hands such places to File Explorer. Whether one was started. Reads the
+/// desktop's app lists: not on the UI thread.
+pub(crate) fn open_in_other_file_manager(uri: &str) -> bool {
+    let db = MimeDb::system();
+    let Some(entry) = apps::all_for(db, "inode/directory")
+        .into_iter()
+        .find(|e| e.id != arke_platform::linux::DESKTOP_ID)
+    else {
+        log::info!("no other file manager to open {uri}");
+        return false;
+    };
+    // A URI goes as it is: `%U` and `%u` take URIs, and the entry gets it whole.
+    let started = entry_lines(&entry, &[PathBuf::from(uri)])
+        .and_then(|lines| lines.iter().try_for_each(|line| launch(line, None, &[])));
+    match started {
+        Ok(()) => {
+            log::info!("{uri} handed to {}", entry.id);
+            true
+        }
+        Err(err) => {
+            log::warn!("{uri} not handed to {}: {err}", entry.id);
+            false
+        }
+    }
+}
+
 /// Puts the files Arke opened with `entry` on the desktop's recent files (`recently-used.xbel`),
 /// as GNOME Files does for the files it opens, and as Windows lists the files File Explorer opens
 /// in Recent items: GTK's file dialogs, the desktop's and Arke's Recent show them. Background

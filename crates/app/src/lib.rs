@@ -236,7 +236,13 @@ pub fn run() -> std::process::ExitCode {
     // As the folder handler the shell hands over every folder, virtual ones included: what Arke
     // can't show goes to Explorer right away, before anything is initialized.
     if let Some(target) = args.path.as_deref().and_then(Path::to_str) {
-        match arke_core::takeover::route_argument(target) {
+        // A Linux desktop hands its file manager GIO's URIs too (`trash:///`, `sftp://`).
+        #[cfg(target_os = "linux")]
+        let route = arke_core::takeover::route_desktop_uri(target)
+            .unwrap_or_else(|| arke_core::takeover::route_argument(target));
+        #[cfg(not(target_os = "linux"))]
+        let route = arke_core::takeover::route_argument(target);
+        match route {
             arke_core::takeover::Route::Explorer(target) => {
                 hand_to_explorer(&target);
                 return std::process::ExitCode::SUCCESS;
@@ -256,6 +262,12 @@ pub fn run() -> std::process::ExitCode {
             arke_core::takeover::Route::Arke(Target::RecycleBin) => {
                 args.path = None;
                 args.page = Some(Page::RecycleBin);
+            }
+            // A server's URI from the desktop, in Arke's own spelling (`route_desktop_uri`).
+            arke_core::takeover::Route::Arke(Target::Folder(folder))
+                if arke_core::remote::is_remote(&folder) =>
+            {
+                args.path = Some(folder);
             }
             arke_core::takeover::Route::Arke(Target::Folder(_)) => {}
         }

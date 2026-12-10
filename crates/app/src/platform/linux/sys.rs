@@ -21,6 +21,12 @@ pub(crate) fn run_helper(args: &[String]) -> Option<std::process::ExitCode> {
     }
 }
 
+/// Hands `target`, a place Arke doesn't show (`smb://`, `network:///`), to the desktop's other file
+/// manager, as Windows hands such places to File Explorer (`lib.rs`, `hand_to_explorer`).
+pub(crate) fn open_in_explorer(target: &str) -> bool {
+    super::shell::open_in_other_file_manager(target)
+}
+
 /// `arke --admin-helper`, started by `pkexec` to run an operation as administrator
 /// (`admin.rs`); started by `pkexec` for anything else, Arke's program refuses to run.
 pub(crate) fn admin_helper(args: &[String]) -> Option<std::process::ExitCode> {
