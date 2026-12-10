@@ -19,9 +19,10 @@ const CHUNK: usize = 64 * 1024;
 pub struct Options {
     /// Refuse to talk plain `http` (also after a redirect): the update check.
     pub https_only: bool,
-    /// Keep the `Authorization` header when a redirect stays on the same host: WebDAV, whose
-    /// requests carry the login themselves.
-    pub keep_login_on_redirect: bool,
+    /// Follow redirects (without the `Authorization` header): the update check, whose downloads
+    /// redirect to GitHub's file servers. WebDAV follows its own instead ([`super::dav`]), only
+    /// within the same server, as on Windows.
+    pub follow_redirects: bool,
     /// How long connecting may take.
     pub connect: Duration,
 }
@@ -39,7 +40,8 @@ pub fn proxy_url(proxy: &str) -> String {
 }
 
 /// A client with Arke's settings: the system's certificates, no compression, every status
-/// returned as such (not an error), any method, redirects followed. Through the HTTP proxy
+/// returned as such (not an error), any method, redirects followed or returned as they are
+/// ([`Options::follow_redirects`]). Through the HTTP proxy
 /// `proxy` (`host:port`) when given, else the environment's. Resolve 10 s, connect
 /// `options.connect`, send and wait for the response headers 30 s each.
 ///
@@ -54,18 +56,16 @@ pub fn agent(
     let tls = ureq::tls::TlsConfig::builder()
         .root_certs(ureq::tls::RootCerts::PlatformVerifier)
         .build();
-    let redirect_auth = if options.keep_login_on_redirect {
-        ureq::config::RedirectAuthHeaders::SameHost
-    } else {
-        ureq::config::RedirectAuthHeaders::Never
-    };
+    // ureq's default when following.
+    let redirects = if options.follow_redirects { 10 } else { 0 };
     let mut builder = ureq::Agent::config_builder()
         .tls_config(tls)
         .user_agent(user_agent)
         .http_status_as_error(false)
         .allow_non_standard_methods(true)
         .https_only(options.https_only)
-        .redirect_auth_headers(redirect_auth)
+        .max_redirects(redirects)
+        .redirect_auth_headers(ureq::config::RedirectAuthHeaders::Never)
         .timeout_resolve(Some(Duration::from_secs(10)))
         .timeout_connect(Some(options.connect))
         .timeout_send_request(Some(Duration::from_secs(30)))
@@ -236,7 +236,7 @@ fn fetch(
         proxy,
         Options {
             https_only: true,
-            keep_login_on_redirect: false,
+            follow_redirects: true,
             connect: Duration::from_secs(15),
         },
     )
