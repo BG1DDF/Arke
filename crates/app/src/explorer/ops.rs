@@ -893,9 +893,17 @@ pub(crate) fn retry_of(op: &FileOp, error: &ShellError) -> Option<FileOp> {
     })
 }
 
-/// An item a recycle kept back because it is too big for the Recycle Bin.
-fn too_big(failure: &crate::shell::ItemFailure) -> bool {
-    failure.reason == arke_core::failure::FailReason::TooBigForBin
+/// Why a recycle kept `failure`'s item back for Arke to ask about deleting it permanently, if it
+/// did: too big for the Recycle Bin, or, off Windows, no usable trash on its file system (known
+/// only once it is tried; Windows tells drives without a Recycle Bin apart before,
+/// `Shell::has_recycle_bin`, and reports the rest as failures).
+fn kept_from_bin(failure: &crate::shell::ItemFailure) -> Option<super::confirm::NoBinWhy> {
+    use arke_core::failure::FailReason;
+    match failure.reason {
+        FailReason::TooBigForBin => Some(super::confirm::NoBinWhy::TooBig),
+        FailReason::NoRecycleBin if !cfg!(windows) => Some(super::confirm::NoBinWhy::NoBin),
+        _ => None,
+    }
 }
 
 /// Whether `failure` is one of the items `rerun` runs again, or inside one of them.
@@ -3129,10 +3137,23 @@ impl Explorer {
         // What a failure offers to try again: nothing after running as administrator.
         let failed_op = follow.op.as_deref().filter(|_| !follow.elevated);
         match result {
-            // Too big for the Recycle Bin: kept, and Arke asks about deleting them permanently
-            // (instead of the error toast); other failures still show theirs.
-            Err(ShellError::Items { failed }) if recycled && failed.iter().any(too_big) => {
-                let (big, rest): (Vec<_>, Vec<_>) = failed.into_iter().partition(too_big);
+            // Too big for the Recycle Bin (or, off Windows, no trash where they are): kept, and
+            // Arke asks about deleting them permanently (instead of the error toast); other
+            // failures still show theirs.
+            Err(ShellError::Items { failed })
+                if recycled && failed.iter().any(|f| kept_from_bin(f).is_some()) =>
+            {
+                use super::confirm::NoBinWhy;
+                let why = if failed
+                    .iter()
+                    .any(|f| kept_from_bin(f) == Some(NoBinWhy::NoBin))
+                {
+                    NoBinWhy::NoBin
+                } else {
+                    NoBinWhy::TooBig
+                };
+                let (big, rest): (Vec<_>, Vec<_>) =
+                    failed.into_iter().partition(|f| kept_from_bin(f).is_some());
                 let purge_follow = OpFollowUp {
                     dest: follow.dest.clone(),
                     deleted: follow.deleted.clone(),
@@ -3140,9 +3161,15 @@ impl Explorer {
                 };
                 let big = big.into_iter().map(|f| f.path);
                 match &mut self.too_big_ask {
-                    // Another recycle's are still waiting: ask about all of them at once.
-                    Some((waiting, _)) => waiting.extend(big),
-                    None => self.too_big_ask = Some((big.collect(), purge_follow)),
+                    // Another recycle's are still waiting: ask about all of them at once, as
+                    // having no Recycle Bin when any of them has none.
+                    Some((waiting, _, asked)) => {
+                        waiting.extend(big);
+                        if why == NoBinWhy::NoBin {
+                            *asked = why;
+                        }
+                    }
+                    None => self.too_big_ask = Some((big.collect(), purge_follow, why)),
                 }
                 if rest.is_empty() {
                     self.scroll_to_cursor = None;

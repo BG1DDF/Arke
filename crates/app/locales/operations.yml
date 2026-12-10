@@ -601,6 +601,17 @@ fail.drive_gone:
   ru: "Его диск больше не подключен"
   fr: "Son lecteur n'est plus connecté"
   ko: "해당 드라이브가 더 이상 연결되어 있지 않습니다"
+fail.into_itself:
+  en: "The destination is inside it"
+  zh-TW: "目的地在它裡面"
+  zh-CN: "目标位置在它里面"
+  de: "Das Ziel liegt darin"
+  es: "El destino está dentro de él"
+  pt-BR: "O destino está dentro dele"
+  ja: "宛先がその中にあります"
+  ru: "Место назначения находится внутри него"
+  fr: "La destination se trouve à l'intérieur"
+  ko: "대상이 그 안에 있습니다"
 fail.stopped:
   en: "Stopped before the end"
   zh-TW: "已在完成前停止"

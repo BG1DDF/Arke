@@ -538,20 +538,51 @@ impl Shell for SystemShell {
         super::trash::purge(items, progress)
     }
 
-    // Not ported yet.
+    /// Run by Arke itself (`file_ops.rs`): there is no system copy engine, and nothing asks.
+    fn file_op(&self, op: &FileOp, _owner: Option<WindowRef>) -> Result<OpOutcome, ShellError> {
+        super::file_ops::run(op, &Arc::default()).0
+    }
 
-    fn file_op(&self, op: &FileOp, owner: Option<WindowRef>) -> Result<OpOutcome, ShellError> {
-        Unported.file_op(op, owner)
+    fn file_op_undoable(
+        &self,
+        op: &FileOp,
+        _owner: Option<WindowRef>,
+    ) -> (Result<OpOutcome, ShellError>, Option<Undo>) {
+        super::file_ops::run(op, &Arc::default())
+    }
+
+    fn file_op_tracked(
+        &self,
+        op: &FileOp,
+        _owner: Option<WindowRef>,
+        progress: &Arc<OpProgress>,
+    ) -> (Result<OpOutcome, ShellError>, Option<Undo>) {
+        super::file_ops::run(op, progress)
     }
 
     fn file_op_settled(
         &self,
         op: &SettledOp,
-        owner: Option<WindowRef>,
+        _owner: Option<WindowRef>,
         progress: &Arc<OpProgress>,
     ) -> (Result<OpOutcome, ShellError>, Option<Undo>) {
-        Unported.file_op_settled(op, owner, progress)
+        super::file_ops::run_settled(op, progress)
     }
+
+    fn undo(&self, undo: &Undo, _owner: Option<WindowRef>) -> Result<OpOutcome, ShellError> {
+        super::file_ops::undo(undo, &Arc::default())
+    }
+
+    fn undo_tracked(
+        &self,
+        undo: &Undo,
+        _owner: Option<WindowRef>,
+        progress: &Arc<OpProgress>,
+    ) -> Result<OpOutcome, ShellError> {
+        super::file_ops::undo(undo, progress)
+    }
+
+    // Not ported yet.
 
     fn set_clipboard_files(&self, files: &ClipboardFiles) -> Result<u32, ShellError> {
         super::clipboard::set_files(files)

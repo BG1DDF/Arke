@@ -153,3 +153,15 @@ pub(crate) use arke_platform::linux::instance::{process_exe, process_running, wa
 pub(crate) use super::icons::{
     has_thumbnail_handler, registered_default_icon, registered_type_name,
 };
+
+/// Runs `f` for a file operation: Arke's own (`file_ops.rs`) need no thread set up for them, so
+/// it runs on this one.
+pub(crate) fn run_on_file_op_thread<T: Send>(f: impl FnOnce() -> T + Send) -> std::io::Result<T> {
+    Ok(f())
+}
+
+/// Whether a program has `path` open so that it can't be changed: never on Linux, whose locks
+/// are advisory (a file open elsewhere is still copied, moved and deleted).
+pub(crate) fn file_in_use(_path: &std::path::Path) -> bool {
+    false
+}

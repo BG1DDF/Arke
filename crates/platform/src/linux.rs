@@ -9,6 +9,7 @@ pub mod disks;
 pub mod env;
 pub mod file_actions;
 pub mod file_manager;
+pub mod file_ops;
 pub mod http;
 pub mod icons;
 pub mod instance;

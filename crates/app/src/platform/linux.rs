@@ -3,6 +3,7 @@
 //! taken from there give way to modules of Linux's own.
 
 mod clipboard;
+mod file_ops;
 pub(crate) mod http;
 mod icons;
 mod instance;
