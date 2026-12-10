@@ -444,8 +444,20 @@ impl Shell for SystemShell {
             !arke_core::fs::is_ui_thread(),
             "open must not run on the UI thread"
         );
+        // How long each step took, for the log line below, as on Windows: an open slow in one
+        // folder only (#1059) shows whether it waited for the type and its program or the start.
+        let started = std::time::Instant::now();
         let entry = default_entry(path).ok_or_else(no_app)?;
-        open_with(&entry, &[path.to_path_buf()])
+        let found = started.elapsed();
+        let opened = open_with(&entry, &[path.to_path_buf()]);
+        log::info!(
+            "opened {}: program {}; type and program {} ms, start {} ms",
+            path.display(),
+            entry.id,
+            found.as_millis(),
+            started.elapsed().saturating_sub(found).as_millis(),
+        );
+        opened
     }
 
     /// By the lookup [`Self::open`] goes by: the type's default app is Arke's desktop entry.
