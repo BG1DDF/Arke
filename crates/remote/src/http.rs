@@ -442,8 +442,9 @@ impl WinHttp {
 }
 
 impl Transport for WinHttp {
-    /// Follows redirects itself ([`redirect_target`]); an upload's isn't followed, its body
-    /// being sent already.
+    /// Follows redirects within the same server itself ([`redirect_target`]); one to another
+    /// server is the caller's to decide on (its status comes back), and an upload's isn't
+    /// followed, its body being sent already.
     fn send(
         &self,
         request: Request<'_>,
@@ -456,24 +457,21 @@ impl Transport for WinHttp {
             headers,
             mut body,
         } = request;
-        let mut sign_in = true;
+        let headers: Vec<&(&'static str, String)> = headers.iter().collect();
         let mut redirects = 0;
         loop {
-            let sent: Vec<&(&'static str, String)> = headers
-                .iter()
-                .filter(|(name, _)| sign_in || !name.eq_ignore_ascii_case("Authorization"))
-                .collect();
-            let (status, location) = self.once(method, &url, &sent, &mut body, out, progress)?;
+            let (status, location) = self.once(method, &url, &headers, &mut body, out, progress)?;
             let again = !matches!(body, Body::Stream { .. }) && redirects < MAX_REDIRECTS;
             let next = location
                 .filter(|_| again && (300..400).contains(&status))
                 .and_then(|location| redirect_target(&url, &location));
-            let Some((next, same)) = next else {
-                return Ok(status);
-            };
-            sign_in &= same;
-            url = next;
-            redirects += 1;
+            match next {
+                Some((next, true)) => {
+                    url = next;
+                    redirects += 1;
+                }
+                _ => return Ok(status),
+            }
         }
     }
 }
