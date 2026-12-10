@@ -754,6 +754,10 @@ With them, tests read what a screen reader is given through `Window::debug_a11y_
   the scene is painted, so as with `SharedTexture` a new frame costs `Window::request_present`,
   not a render of the views; a frame's serial says whether it is new. gpui-pre-wgpu draws it (see
   there). Arke plays Quick Look's videos on Linux with it (#37); Windows and macOS are unchanged.
+- `src/window.rs` `Window::dispatch_event`: a file drag from another program entering, moving
+  over or dropping on the window sets the last input to the mouse. Such a drag sends no mouse
+  moves of the window's own, so after a key press the keyboard stayed the last input, under which
+  no hitbox counts as hovered, and a drop right after typing landed nowhere.
 
 The `examples`, `tests` and `benches` folders and their
 `Cargo.toml` entries are left out. Offered upstream; drop this copy once a gpui-pre has it.
