@@ -661,6 +661,16 @@ fn spawn() -> std::io::Result<Host> {
     }
     let mut command = host_command()?;
     command.stdin(Stdio::piped()).stderr(Stdio::null());
+    // Linux: when Arke's log takes debug lines, so does the host's (which decoder plays the
+    // video...), read from its error output.
+    #[cfg(target_os = "linux")]
+    let log_host = !cfg!(test) && log::log_enabled!(log::Level::Debug);
+    #[cfg(target_os = "linux")]
+    if log_host {
+        command
+            .env("ARKE_VIDEO_HOST_LOG", "debug")
+            .stderr(Stdio::piped());
+    }
     // Linux: the host's output is a socket, so the descriptors of its frames can go with its
     // reports.
     #[cfg(target_os = "linux")]
@@ -677,6 +687,19 @@ fn spawn() -> std::io::Result<Host> {
     drop(command);
     let mut child = spawned?;
     crate::platform::sys::end_with_arke(&child);
+    #[cfg(target_os = "linux")]
+    if let Some(stderr) = child.stderr.take() {
+        let id = child.id();
+        let _ = std::thread::Builder::new()
+            .name("video-host-log".into())
+            .spawn(move || {
+                use std::io::BufRead as _;
+                for line in std::io::BufReader::new(stderr).lines() {
+                    let Ok(line) = line else { break };
+                    log::debug!("{HOST_PROGRAM} {id}: {line}");
+                }
+            });
+    }
     let Some(stdin) = child.stdin.take() else {
         let _ = child.kill();
         return Err(std::io::Error::other("no pipe to the video host"));
