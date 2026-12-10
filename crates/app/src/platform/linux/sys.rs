@@ -169,3 +169,12 @@ pub(crate) fn run_on_file_op_thread<T: Send>(f: impl FnOnce() -> T + Send) -> st
 pub(crate) fn file_in_use(_path: &std::path::Path) -> bool {
     false
 }
+
+/// Where the file systems are mounted now, from the mount table: the volumes thumbnails go by
+/// (`media::mount_root`). Reads `/proc`: background thread.
+pub(crate) fn mount_points() -> Vec<std::path::PathBuf> {
+    arke_platform::linux::mounts::mounts()
+        .into_iter()
+        .map(|mount| mount.point)
+        .collect()
+}
