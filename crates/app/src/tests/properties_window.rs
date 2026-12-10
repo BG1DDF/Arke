@@ -541,7 +541,10 @@ fn an_unchanged_name_runs_nothing(cx: &mut TestAppContext) {
 /// "Windows properties..." hands the items to Windows' own window; "Change..." opens Windows'
 /// "Choose another app" and shows the program picked.
 #[gpui::test]
-#[cfg_attr(not(windows), ignore = "Windows' own Properties dialog, shown on Windows only")]
+#[cfg_attr(
+    not(windows),
+    ignore = "Windows' own Properties dialog, shown on Windows only"
+)]
 fn windows_own_dialogs_are_one_button_away(cx: &mut TestAppContext) {
     let fs = file_fs();
     let shell = Arc::new(FakeShell::default());
