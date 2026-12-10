@@ -15,13 +15,17 @@ it that way. [CONTRIBUTING.md](../CONTRIBUTING.md) has the ground rules for the 
 | `arke-ui` | The design system and GPUI widgets: theme, icons, motion, text input, popups | core |
 | `arke-platform` | What the app asks of the operating system, behind neutral types | core, remote |
 | `arke-indexd` | The optional search service (NTFS MFT and USN journal) | core |
+| `arke-video` | What Arke and its video host share: the protocol, the host's loop, and on Linux the frames' shared memory and the socket that hands it over | nothing of Arke |
 | `arke-app` | The app: windows, tabs, panes, settings, and the glue to the platform layer | all of the above |
+| `arke-video-host` | `arke-video-host`, Linux's video host: plays Quick Look's videos with GStreamer, and reads videos' details and thumbnails where the desktop has no tool for them | video |
 
 `arke-app` is a library (`arke_app`); `arke.exe` is a `main.rs` that calls `arke_app::run`, so
 tests and benchmarks use the same code.
 
 Dependencies only point down the table. Nothing depends on `arke-app`, and only `arke-app` and
 `arke-ui` depend on GPUI. Cargo enforces both: a crate can't name what it doesn't depend on.
+`arke-video-host` is a program of its own, installed beside `arke` on Linux: the only one that
+links GStreamer, so `arke` starts where GStreamer isn't installed (`crates/app/src/video_host.rs`).
 
 GPUI and its Windows platform are patched copies of the crates.io packages in `third_party/`;
 the changes are kept as patch files there, and `cargo xtask gpui-patches check` compares the
