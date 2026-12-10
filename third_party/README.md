@@ -172,6 +172,12 @@ for:
   written again only for a frame with a new serial, then through the surfaces pipeline. The
   YCbCr to RGB matrix comes with the frame (BT.601, BT.709 or BT.2020, limited or full range);
   upstream's shader hard-coded BT.601 limited range.
+- Variable fonts at the weight asked for (`src/cosmic_text_system.rs` `at_weight`,
+  `weight_axis`, `LoadedFont::weight`, `render_glyph_image`). A variable font is one face whose
+  weight is a setting of its `wght` axis; upstream loaded every face at the normal weight, so
+  bold text in one came out regular. That is the desktop's own font on Ubuntu (Ubuntu Sans) and
+  Fedora (Cantarell). A weight its axis reaches is now loaded once as its own font, shaped at
+  that weight by cosmic-text and drawn with swash at it.
 
 ## gpui-pre-windows 0.3.14
 
