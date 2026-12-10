@@ -47,3 +47,32 @@ pub(crate) fn sync_ui_settings(cx: &mut gpui::App) {
     refresh_ui_settings();
     cx.set_reduce_motion(!crate::motion::enabled());
 }
+
+// ─── Drives: the mount table and sysfs (`arke_platform::linux::{disks, mount_watch}`)
+
+/// Whether the disk under `root` spins (two reads at once slow each other down): by sysfs for a
+/// disk of this machine, and always for a network mount, whose every read waits on a round trip
+/// as a seek does. False when sysfs can't tell.
+pub(crate) fn drive_seeks(root: &std::path::Path) -> bool {
+    arke_platform::linux::disks::seeks(root).unwrap_or(false)
+}
+
+/// The mount points of the fixed disks the user browses.
+pub(crate) fn fixed_drive_roots() -> Vec<std::path::PathBuf> {
+    arke_platform::linux::disks::fixed_roots(&arke_platform::paths::home())
+}
+
+/// The mount points of the network shares (NFS, SMB, sshfs, WebDAV...) the user browses.
+pub(crate) fn network_drive_roots() -> Vec<std::path::PathBuf> {
+    arke_platform::linux::disks::network_roots(&arke_platform::paths::home())
+}
+
+/// Whether `path` is on a network mount, from the mount table alone.
+pub(crate) fn is_network_path(path: &std::path::Path) -> bool {
+    arke_platform::linux::disks::is_network_path(path)
+}
+
+/// Mounts coming and going, from the kernel's note that the mount table changed.
+pub(crate) fn watch_drives() -> flume::Receiver<crate::platform::DriveEvent> {
+    arke_platform::linux::mount_watch::watch_drives()
+}

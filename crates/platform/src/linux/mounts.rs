@@ -94,7 +94,7 @@ pub fn device_label(source: &str) -> Option<String> {
         .map(|link| udev_unescape(&link.file_name()))
 }
 
-fn parse(text: &[u8]) -> Vec<Mount> {
+pub(super) fn parse(text: &[u8]) -> Vec<Mount> {
     text.split(|&b| b == b'\n').filter_map(parse_line).collect()
 }
 

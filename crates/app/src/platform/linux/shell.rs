@@ -529,10 +529,20 @@ impl Shell for SystemShell {
         Unported.clipboard_has_files()
     }
 
-    /// Not yet: global search would index every fixed disk, and its walk doesn't yet stay on one
-    /// file system (it would go into `/proc`).
+    /// On a block device of this machine that isn't removable (not a share, a RAM file system, a
+    /// stick). Global search indexes these: its walk stays on one file system per root.
     fn is_fixed_disk(&self, path: &Path) -> bool {
-        Unported.is_fixed_disk(path)
+        arke_platform::linux::disks::is_fixed_disk(path)
+    }
+
+    /// Whether `path` is on a disk that doesn't spin (`/sys/dev/block/.../queue/rotational`).
+    fn solid_state(&self, path: &Path) -> bool {
+        arke_platform::linux::disks::solid_state(path)
+    }
+
+    /// The volume's label (`/dev/disk/by-label`), file system type and block size.
+    fn volume_info(&self, root: &Path) -> Option<crate::shell::VolumeInfo> {
+        arke_platform::linux::disks::volume(root)
     }
 
     fn file_icon(&self, path: &Path, size: u32) -> Option<arke_core::thumbs::Thumbnail> {
