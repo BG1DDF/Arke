@@ -97,15 +97,34 @@ enum ReportError {
 
 impl gpui::Global for ReportNote {}
 
-/// Version, Windows build and language.
+/// Version, system and language.
 fn environment() -> String {
-    let windows = crate::platform::sys::windows_version()
-        .map_or_else(String::new, |(a, b, c)| format!("{a}.{b} (build {c})"));
+    let label = if cfg!(target_os = "linux") {
+        "System"
+    } else {
+        "Windows"
+    };
     format!(
-        "- Arke: {}\n- Windows: {windows}\n- Locale: {}\n",
+        "- Arke: {}\n- {label}: {}\n- Locale: {}\n",
         build_info::describe(),
+        system_version(),
         &*rust_i18n::locale()
     )
+}
+
+/// The system's version for the report and the issue form's version field: Windows' build, or on
+/// Linux the distribution, kernel, desktop and session (`Ubuntu 24.04.1 LTS, kernel
+/// 6.8.0-45-generic, GNOME on Wayland`). Reads files on Linux: background thread.
+fn system_version() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        arke_platform::linux::os_release::describe()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        crate::platform::sys::windows_version()
+            .map_or_else(String::new, |(a, b, c)| format!("{a}.{b} (build {c})"))
+    }
 }
 
 /// Main settings, excluding paths, recent folders and accounts.
@@ -235,12 +254,12 @@ fn encode(text: &str) -> String {
 /// GitHub turns away longer new-issue URLs.
 const MAX_URL: usize = 7_500;
 
-/// New-issue URL on the bug report form, filled in: version, Windows and build in their fields,
-/// and in Log the report itself (already scrubbed) with as many of the latest log lines as the URL
-/// can hold. The whole report is on the clipboard as well.
+/// New-issue URL on the bug report form, filled in: version, system (the form's Windows field) and
+/// build in their fields, and in Log the report itself (already scrubbed) with as many of the
+/// latest log lines as the URL can hold. The whole report is on the clipboard as well. Reads files
+/// on Linux: background thread.
 pub(super) fn issue_url(repo: &str, report: &str) -> String {
-    let windows = crate::platform::sys::windows_version()
-        .map_or_else(String::new, |(a, b, c)| format!("{a}.{b} (build {c})"));
+    let windows = system_version();
     let arch = if cfg!(target_arch = "aarch64") {
         "ARM64"
     } else {
