@@ -15,6 +15,10 @@
 //! file system (or antivirus, which looks at every file deleted) is only queuing them up: more
 //! threads then delete little faster, but the queue makes every other program wait on the same
 //! drive, which stalled a whole PC while a `node_modules` was deleted (#1032).
+//!
+//! Every thread of a walk runs in Windows' background mode ([`Background`]): its disk reads and
+//! writes, and its CPU time, come after the other programs', so they stay responsive while a big
+//! folder goes (#1032). With nothing else using the drive this costs nothing.
 
 use std::fs;
 use std::io;
@@ -149,14 +153,19 @@ pub(super) fn remove_folder(
         pace,
         most: workers(),
     };
+    let caller = Background::begin();
     if walk.work(Who::Alone) {
         std::thread::scope(|scope| {
             for _ in 1..walk.most {
-                scope.spawn(|| walk.work(Who::Helper));
+                scope.spawn(|| {
+                    let _helper = Background::begin();
+                    walk.work(Who::Helper)
+                });
             }
             walk.work(Who::Caller);
         });
     }
+    drop(caller);
     let mut queue = walk.queue.into_inner();
     queue.failed.sort_by(|a, b| a.0.cmp(&b.0));
     failed.append(&mut queue.failed);
@@ -409,12 +418,62 @@ fn pace(timing: &mut Timing, allowed: usize, most: usize, mean: Duration) -> usi
     }
 }
 
+/// The calling thread in Windows' background mode until dropped: lowest I/O priority, low memory
+/// priority and a low scheduling priority, so a big delete gives way to the other programs. A
+/// thread already in that mode is left as it is. Not `Send`: the mode is the thread's own.
+struct Background(bool, std::marker::PhantomData<*const ()>);
+
+impl Background {
+    fn begin() -> Self {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+        };
+        // SAFETY: a pseudo handle for this thread, valid while it runs; nothing to close.
+        let this = unsafe { GetCurrentThread() };
+        // SAFETY: `this` is the calling thread's pseudo handle.
+        let began = unsafe { SetThreadPriority(this, THREAD_MODE_BACKGROUND_BEGIN) }.is_ok();
+        Self(began, std::marker::PhantomData)
+    }
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_END,
+        };
+        if self.0 {
+            // SAFETY: as in `begin`, on the same thread: the guard isn't sent elsewhere.
+            let this = unsafe { GetCurrentThread() };
+            // SAFETY: `this` is the calling thread's pseudo handle.
+            let _ = unsafe { SetThreadPriority(this, THREAD_MODE_BACKGROUND_END) };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    /// #1032: a walk's thread goes into background mode and comes out of it after; a thread
+    /// already there is left there by an inner one.
+    #[test]
+    fn a_thread_is_in_background_mode_only_while_it_removes() {
+        std::thread::spawn(|| {
+            let outer = Background::begin();
+            assert!(outer.0, "in background mode");
+            let inner = Background::begin();
+            assert!(!inner.0, "already there");
+            drop(inner);
+            drop(outer);
+            let again = Background::begin();
+            assert!(again.0, "out of it once dropped, so it can go in again");
+        })
+        .join()
+        .unwrap();
     }
 
     /// #1032: threads are added while removals take as long as with one thread, and taken away
