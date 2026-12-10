@@ -287,8 +287,7 @@ fn send(stdin: &mut impl Write, message: &ToHelper) {
     }
 }
 
-/// Reads what `pkexec` and the helper write to stderr: logged, and the first
-/// [`ERRORS_KEPT`] bytes kept for telling why `pkexec` ended.
+/// Reads what `pkexec` and the helper write to stderr ([`drain_errors`]) on a thread of its own.
 fn read_errors(
     stderr: std::process::ChildStderr,
 ) -> io::Result<(Arc<Mutex<String>>, std::thread::JoinHandle<()>)> {
@@ -296,18 +295,53 @@ fn read_errors(
     let kept = Arc::clone(&errors);
     let reader = std::thread::Builder::new()
         .name("admin-stderr".into())
-        .spawn(move || {
-            let mut stderr = BufReader::new(stderr);
-            while let Ok(Some(line)) = admin::read_line(&mut stderr, ERRORS_KEPT) {
-                log::warn!("admin: {line}");
-                let mut kept = kept.lock();
-                if kept.len() + line.len() < ERRORS_KEPT {
-                    kept.push_str(&line);
-                    kept.push('\n');
-                }
-            }
-        })?;
+        .spawn(move || drain_errors(stderr, &kept))?;
     Ok((errors, reader))
+}
+
+/// Reads `input` to its end: each line logged, and the first [`ERRORS_KEPT`] bytes kept in
+/// `kept`, for telling why `pkexec` ended. Every byte is read, whatever the lines are (very
+/// long, not UTF-8), or a writer blocked on a full pipe would never end.
+fn drain_errors(input: impl io::Read, kept: &Mutex<String>) {
+    /// The most of one line logged and kept; the rest of it is read and left out.
+    const LINE_MAX: usize = 4096;
+    let mut input = BufReader::new(input);
+    let mut line = Vec::new();
+    let end_line = |line: &mut Vec<u8>| {
+        let text = String::from_utf8_lossy(line).into_owned();
+        line.clear();
+        log::warn!("admin: {text}");
+        let mut kept = kept.lock();
+        if kept.len() + text.len() < ERRORS_KEPT {
+            kept.push_str(&text);
+            kept.push('\n');
+        }
+    };
+    loop {
+        let chunk = match io::BufRead::fill_buf(&mut input) {
+            Ok([]) => break,
+            Ok(chunk) => chunk,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                log::debug!("admin: stderr unreadable: {error}");
+                break;
+            }
+        };
+        let (part, ends) = match chunk.iter().position(|&b| b == b'\n') {
+            Some(at) => (&chunk[..at], at + 1),
+            None => (chunk, chunk.len()),
+        };
+        let room = LINE_MAX.saturating_sub(line.len());
+        line.extend_from_slice(&part[..part.len().min(room)]);
+        let newline = ends > part.len();
+        io::BufRead::consume(&mut input, ends);
+        if newline {
+            end_line(&mut line);
+        }
+    }
+    if !line.is_empty() {
+        end_line(&mut line);
+    }
 }
 
 /// Reads the helper's reports, one per line, until its stdout ends (the channel then
@@ -643,6 +677,43 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(started.elapsed() < Duration::from_secs(4), "not waited out");
+    }
+
+    /// Error output is read to its end whatever its lines are (very long, not UTF-8), so the
+    /// writer is never left blocked on a full pipe, and what comes after them is still seen.
+    #[test]
+    fn error_output_is_drained_whatever_its_lines() {
+        let mut output = vec![b'x'; 1024 * 1024];
+        output.extend(b"\n\xff\xfe not UTF-8\n");
+        output.extend(b"Error executing command as another user: No authentication agent found.");
+        let kept = Mutex::new(String::new());
+        drain_errors(io::Cursor::new(output), &kept);
+        let kept = kept.into_inner();
+        assert!(kept.contains("No authentication agent found."), "{kept:?}");
+        assert!(kept.contains("not UTF-8"));
+        assert!(kept.len() <= ERRORS_KEPT);
+
+        // Through a real pipe: a writer of more than a pipe holds ends.
+        let mut writer = Command::new("/bin/sh");
+        writer.args([
+            "-c",
+            "head -c 2000000 /dev/zero | tr '\\0' 'x' >&2; echo >&2; \
+             echo 'No authentication agent' >&2; exit 127",
+        ]);
+        let request = admin::request(
+            &SettledOp::plain(FileOp::NewFolder {
+                parent: PathBuf::from("/opt"),
+                name: "x".into(),
+            }),
+            "",
+        )
+        .unwrap();
+        let progress = Arc::new(OpProgress::default());
+        let result = run_with(writer, request, &progress, ABANDON_AFTER);
+        assert!(
+            matches!(result, Err(ShellError::NoAdminPrompt)),
+            "{result:?}"
+        );
     }
 
     /// A delete to the trash never asks: there is no trash for root, so its items come back as
