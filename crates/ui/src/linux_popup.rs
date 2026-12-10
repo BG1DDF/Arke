@@ -195,6 +195,73 @@ pub(crate) fn set_hit_area(window: isize, area: ScreenRect) {
     );
 }
 
+/// Cuts popup window `window` to `area` (the panel, as for [`set_hit_area`]) with corners rounded
+/// by `radius` (physical pixels) when GPUI gave it an opaque visual (it does where 32-bit windows
+/// stay black): the room around the panel for its shadow would be black; the menu loses its
+/// shadow instead. A 32-bit window is left whole: a compositing manager shows its shadow, and
+/// without one the X server shows a hole cut over another 32-bit window as black all the same.
+pub(crate) fn cut_to_panel(window: isize, area: ScreenRect, radius: i32) {
+    let Some((conn, _)) = x() else {
+        return;
+    };
+    let Ok(window) = Window::try_from(window) else {
+        return;
+    };
+    let opaque = conn
+        .get_geometry(window)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .is_some_and(|g| g.depth != 32);
+    if !opaque {
+        return;
+    }
+    let sent = conn
+        .shape_rectangles(
+            shape::SO::SET,
+            shape::SK::BOUNDING,
+            ClipOrdering::UNSORTED,
+            window,
+            0,
+            0,
+            &rounded_rect(area, radius),
+        )
+        .and_then(|_| conn.flush());
+    if let Err(err) = sent {
+        log::debug!("could not cut a popup to its panel: {err}");
+    }
+}
+
+/// `area` as rectangles, one per row of the rounded corners (`radius` pixels) and one for the
+/// middle.
+fn rounded_rect(area: ScreenRect, radius: i32) -> Vec<Rectangle> {
+    let clamp = |v: i32| i16::try_from(v).unwrap_or(if v < 0 { i16::MIN } else { i16::MAX });
+    let size = |v: i32| u16::try_from(v.max(0)).unwrap_or(u16::MAX);
+    let radius = radius.clamp(0, area.width().min(area.height()) / 2);
+    let row = |y: i32, inset: i32| Rectangle {
+        x: clamp(area.left + inset),
+        y: clamp(y),
+        width: size(area.width() - 2 * inset),
+        height: 1,
+    };
+    let mut rects = Vec::with_capacity(2 * radius as usize + 1);
+    for i in 0..radius {
+        // How far in the edge is on row `i` of the corner, at the pixel's middle; a pixel the
+        // edge only partly covers is left out, as its antialiased color would show dark.
+        let dy = radius as f32 - i as f32 - 0.5;
+        let inset =
+            (radius as f32 - (radius as f32 * radius as f32 - dy * dy).sqrt()).ceil() as i32;
+        rects.push(row(area.top + i, inset));
+        rects.push(row(area.bottom - 1 - i, inset));
+    }
+    rects.push(Rectangle {
+        x: clamp(area.left),
+        y: clamp(area.top + radius),
+        width: size(area.width()),
+        height: size(area.height() - 2 * radius),
+    });
+    rects
+}
+
 /// The window's input shape: where it takes the mouse (nowhere for no rectangles).
 fn set_input_shape(window: isize, rects: &[Rectangle]) {
     let Some((conn, _)) = x() else {

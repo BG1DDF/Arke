@@ -498,6 +498,9 @@ impl PopupState {
                 bottom: panel.bottom - frame.top,
             };
             crate::os_popup::set_hit_area(hwnd, area);
+            // An opaque X11 popup, whose room around the panel would show black.
+            #[cfg(target_os = "linux")]
+            crate::os_popup::cut_to_panel(hwnd, area, phys(f32::from(crate::theme::r_12()), scale));
             // Not now: the window answers the move at once, and GPUI is drawing it.
             cx.foreground_executor()
                 .spawn(async move { crate::os_popup::move_popup(hwnd, frame) })
