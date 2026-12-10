@@ -35,6 +35,7 @@ pub mod terminal;
 pub mod thumbnailer;
 pub mod time;
 pub mod trash;
+pub mod tray;
 pub mod udisks;
 pub mod uri;
 pub mod user_dirs;

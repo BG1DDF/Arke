@@ -2349,6 +2349,17 @@ settings.tray:
   ru: "Показывать значок в области уведомлений"
   fr: "Afficher l'icône dans la zone de notification"
   ko: "알림 영역에 아이콘 표시"
+settings.tray_missing:
+  en: "This desktop shows no notification area icons right now. GNOME needs its AppIndicator extension; the icon appears as soon as there is one."
+  zh-TW: "這個桌面目前沒有顯示通知區域圖示。GNOME 需要 AppIndicator 擴充功能；一旦有了，圖示就會出現。"
+  zh-CN: "这个桌面目前没有显示通知区域图标。GNOME 需要 AppIndicator 扩展；一旦有了，图标就会出现。"
+  de: "Dieser Desktop zeigt derzeit keine Symbole im Infobereich. GNOME braucht dafür die AppIndicator-Erweiterung; das Symbol erscheint, sobald es einen Infobereich gibt."
+  es: "Este escritorio no muestra ahora iconos en el área de notificación. GNOME necesita su extensión AppIndicator; el icono aparece en cuanto haya una."
+  pt-BR: "Esta área de trabalho não mostra ícones na área de notificação no momento. O GNOME precisa da extensão AppIndicator; o ícone aparece assim que houver uma."
+  ja: "このデスクトップは現在、通知領域のアイコンを表示していません。GNOME には AppIndicator 拡張機能が必要です。表示できるようになると、アイコンが現れます。"
+  ru: "Сейчас этот рабочий стол не показывает значки в области уведомлений. Для GNOME нужно расширение AppIndicator; значок появится, как только область уведомлений станет доступна."
+  fr: "Ce bureau n'affiche pas d'icônes dans la zone de notification pour le moment. GNOME a besoin de son extension AppIndicator ; l'icône apparaît dès qu'il y en a une."
+  ko: "이 데스크톱은 지금 알림 영역 아이콘을 표시하지 않습니다. GNOME에는 AppIndicator 확장이 필요하며, 사용할 수 있게 되면 아이콘이 나타납니다."
 settings.keep_running:
   en: "Keep running after closing windows"
   zh-TW: "關閉視窗後繼續在背景執行"

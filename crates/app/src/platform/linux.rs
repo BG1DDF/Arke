@@ -12,6 +12,7 @@ pub(crate) mod shell;
 pub(crate) mod sys;
 pub(crate) mod takeover;
 mod trash;
+pub(crate) mod tray;
 
-pub(crate) use super::unported::{SharedTexture, VirtualDrop, tray};
+pub(crate) use super::unported::{SharedTexture, VirtualDrop};
 pub(crate) use shell::SystemShell;

@@ -13,6 +13,16 @@ pub(crate) use super::windows::tray::{remove, set_takeover, set_update, set_visi
 #[cfg(not(windows))]
 pub(crate) use super::port::tray::install;
 
+/// Whether the desktop has a place for the icon: on Linux, a StatusNotifierWatcher (stock GNOME
+/// has none). Asks the system: not on the UI thread.
+#[cfg(target_os = "linux")]
+pub(crate) use super::port::tray::available;
+/// Whether the desktop has a place for the icon: always, where the system has one.
+#[cfg(not(target_os = "linux"))]
+pub(crate) const fn available() -> bool {
+    true
+}
+
 /// Sets up the command receiver (once); the icon is shown separately with [`set_visible`]. UI
 /// thread.
 #[cfg(windows)]

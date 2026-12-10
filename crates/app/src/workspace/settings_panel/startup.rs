@@ -46,7 +46,8 @@ pub(super) fn tray_icon(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElem
     card(
         Icon::Tray,
         t!("settings.tray"),
-        None,
+        // A desktop with no place for the icon says so, instead of a switch that shows nothing.
+        (p.s.tray_icon && !crate::platform::tray::available()).then(|| t!("settings.tray_missing")),
         switch("tray-icon", p.s.tray_icon, |st| {
             st.tray_icon = !st.tray_icon;
         }),

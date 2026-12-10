@@ -35,6 +35,8 @@ quick-xml.workspace = true
 resvg.workspace = true
 # The session bus: the desktop's settings through the XDG desktop portal (`linux/desktop.rs`)
 zbus.workspace = true
+# The notification area icon (`linux/tray.rs`), on that same zbus
+ksni.workspace = true
 # HTTP for update checks and WebDAV places (`linux/http.rs`, `linux/dav.rs`)
 ureq.workspace = true
 # The shared thumbnail cache (`linux/thumbnailer.rs`): its files' names, and the CRC of the text
