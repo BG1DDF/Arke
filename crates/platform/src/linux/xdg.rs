@@ -14,6 +14,11 @@ pub fn data_dirs() -> Vec<PathBuf> {
     )
 }
 
+/// `$XDG_DATA_HOME` (`~/.local/share`) alone: the user's own data, `None` without a home.
+pub fn data_home() -> Option<PathBuf> {
+    home_dir("XDG_DATA_HOME", ".local/share")
+}
+
 /// `$XDG_CONFIG_HOME` (`~/.config`), then each of `$XDG_CONFIG_DIRS` (`/etc/xdg`).
 pub fn config_dirs() -> Vec<PathBuf> {
     dirs("XDG_CONFIG_HOME", ".config", "XDG_CONFIG_DIRS", "/etc/xdg")
@@ -30,15 +35,20 @@ pub fn current_desktops() -> Vec<String> {
         .collect()
 }
 
-fn dirs(home_var: &str, home_rel: &str, list_var: &str, list_default: &str) -> Vec<PathBuf> {
-    let absolute = |p: &PathBuf| p.is_absolute();
-    let home = std::env::var_os(home_var)
+/// `$home_var` when it is absolute, else `$HOME/home_rel`.
+fn home_dir(home_var: &str, home_rel: &str) -> Option<PathBuf> {
+    std::env::var_os(home_var)
         .map(PathBuf::from)
-        .filter(absolute)
+        .filter(|p| p.is_absolute())
         .or_else(|| {
             let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
             Some(PathBuf::from(home).join(home_rel))
-        });
+        })
+}
+
+fn dirs(home_var: &str, home_rel: &str, list_var: &str, list_default: &str) -> Vec<PathBuf> {
+    let absolute = |p: &PathBuf| p.is_absolute();
+    let home = home_dir(home_var, home_rel);
     let list = std::env::var(list_var)
         .ok()
         .filter(|l| !l.is_empty())

@@ -1183,6 +1183,13 @@ pub(crate) trait Shell: Send + Sync + 'static {
     fn shell_menu_prefetch(&self) -> bool {
         true
     }
+    /// Whether "More options" may hold anything for `items` (full path, whether it is a folder;
+    /// with `background`, the one folder whose empty space it is), to leave it out when it can't.
+    /// Answered from what is known already, without waiting: UI thread.
+    fn has_shell_menu(&self, items: &[(PathBuf, bool)], background: bool) -> bool {
+        let _ = (items, background);
+        true
+    }
     /// Invokes entry `id` from [`Shell::shell_menu`]; the menu is released afterwards. `client_point` is where the
     /// right click happened (physical pixels in Arke's client area); some commands open windows there. Background thread.
     fn invoke_shell_menu(

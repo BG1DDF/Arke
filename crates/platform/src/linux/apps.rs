@@ -179,7 +179,7 @@ fn id_paths(id: &str) -> Vec<PathBuf> {
 }
 
 /// The POSIX locale messages are shown in (`zh_TW.UTF-8`), empty for none.
-fn messages_locale() -> String {
+pub(super) fn messages_locale() -> String {
     ["LC_ALL", "LC_MESSAGES", "LANG"]
         .into_iter()
         .find_map(|v| std::env::var(v).ok().filter(|s| !s.is_empty()))
@@ -188,7 +188,7 @@ fn messages_locale() -> String {
 
 /// The `Name[...]` suffixes to look for, best first, as the spec matches them: `sr_RS@latin`
 /// gives `sr_RS@latin`, `sr_RS`, `sr@latin`, `sr`.
-fn locale_keys(posix: &str) -> Vec<String> {
+pub(super) fn locale_keys(posix: &str) -> Vec<String> {
     let (base, modifier) = match posix.split_once('@') {
         Some((b, m)) => (b, Some(m)),
         None => (posix, None),
@@ -274,7 +274,7 @@ fn parse(text: &str, id: &str, path: &Path, locales: &[String]) -> Option<Deskto
 }
 
 /// A value's escapes: `\s`, `\n`, `\t`, `\r`, `\\`.
-fn unescape(value: &str) -> String {
+pub(super) fn unescape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut chars = value.chars();
     while let Some(c) = chars.next() {

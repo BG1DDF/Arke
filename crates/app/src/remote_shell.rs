@@ -1458,6 +1458,10 @@ impl Shell for RemoteShell {
         }
         self.inner.shell_menu(paths, background, extended)
     }
+    fn has_shell_menu(&self, items: &[(PathBuf, bool)], background: bool) -> bool {
+        items.iter().all(|(p, _)| remote(p).is_none())
+            && self.inner.has_shell_menu(items, background)
+    }
     fn shell_menu_prefetch(&self) -> bool {
         self.inner.shell_menu_prefetch()
     }

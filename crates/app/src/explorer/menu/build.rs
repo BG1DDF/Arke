@@ -324,7 +324,7 @@ impl Explorer {
         let mut entries = if on_server {
             remote_menu(entries)
         } else {
-            entries
+            self.without_empty_more_options(entries, &targets)
         };
         // Opened from the pane row's "⋯" with Sort folded into it (#474): its choices come along.
         // The background menu has them anyway.
@@ -377,6 +377,29 @@ impl Explorer {
             menu.refresh_inline();
         }
         menu
+    }
+
+    /// `entries` without "More options" when the system can have nothing for it: on Linux, when
+    /// no other file manager's actions that apply to `targets` (or the folder) are installed.
+    fn without_empty_more_options(
+        &self,
+        mut entries: Vec<MenuEntry>,
+        targets: &[(PathBuf, bool)],
+    ) -> Vec<MenuEntry> {
+        let background = targets.is_empty();
+        let asked: Vec<(PathBuf, bool)> = if background {
+            self.current_path()
+                .map(|p| (p.to_path_buf(), true))
+                .into_iter()
+                .collect()
+        } else {
+            targets.to_vec()
+        };
+        if self.services.shell.has_shell_menu(&asked, background) {
+            return entries;
+        }
+        entries.retain(|e| !matches!(e, MenuEntry::Submenu { shell: true, .. }));
+        hide_entries(entries, &[])
     }
 
     /// Shows `menu`, opened in `window`: its levels open in windows of their own owned by it

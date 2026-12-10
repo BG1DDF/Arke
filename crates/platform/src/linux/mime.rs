@@ -31,11 +31,12 @@ pub struct MimeDb {
     parents: HashMap<String, Vec<String>>,
 }
 
+static SYSTEM: OnceLock<MimeDb> = OnceLock::new();
+
 impl MimeDb {
     /// The system's database, read on first use. Reads files: not on the UI thread.
     pub fn system() -> &'static Self {
-        static DB: OnceLock<MimeDb> = OnceLock::new();
-        DB.get_or_init(|| {
+        SYSTEM.get_or_init(|| {
             let mut db = Self::default();
             // Least important first, so a user's own rules (read last) come first after sorting.
             for dir in super::xdg::data_dirs().iter().rev().map(|d| d.join("mime")) {
@@ -44,6 +45,12 @@ impl MimeDb {
             }
             db
         })
+    }
+
+    /// The system's database if it was read already, else `None`: for the UI thread, which may
+    /// not wait for it.
+    pub fn system_if_read() -> Option<&'static Self> {
+        SYSTEM.get()
     }
 
     /// Adds one folder's files.
@@ -184,7 +191,7 @@ fn looks_like_text(path: &Path) -> bool {
 }
 
 /// Shell-style matching: `*` any run, `?` one character, `[...]` one of a set (`[!...]` not).
-fn glob_match(pattern: &str, text: &str) -> bool {
+pub(super) fn glob_match(pattern: &str, text: &str) -> bool {
     let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
     let (mut pi, mut ti) = (0, 0);
     let mut star: Option<(usize, usize)> = None;

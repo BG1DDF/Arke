@@ -5,21 +5,25 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arke_platform::linux::apps::{self, DesktopEntry};
+use arke_platform::linux::file_actions::{self, Catalog, Launch, Probe};
 use arke_platform::linux::file_manager;
 use arke_platform::linux::mime::{self, MimeDb};
 use arke_platform::linux::mounts::{self, Mount};
 use arke_platform::linux::terminal::Terminal;
 use arke_platform::linux::time::{LocalTime, local_time};
 use arke_platform::linux::user_dirs::{UserDir, user_dir};
+use parking_lot::Mutex;
 use rust_i18n::t;
 
 use super::super::unported::SystemShell as Unported;
 use crate::shell::{
-    ClipboardFiles, FileOp, KnownFolder, OpOutcome, OpProgress, Place, PlaceKind, SettledOp, Shell,
-    ShellError, ShellMenu, TypeApp, Undo, WallClock, WindowRef, open_groups, short_time_text,
+    Access, ClipboardFiles, FileOp, KnownFolder, OpOutcome, OpProgress, Place, PlaceKind,
+    SettledOp, Shell, ShellError, ShellMenu, ShellMenuEntry, TypeApp, Undo, WallClock, WindowRef,
+    open_groups, short_time_text,
 };
 
 /// The operating system's shell on Linux. What isn't ported yet, [`Unported`] answers.
@@ -157,21 +161,26 @@ fn no_terminal() -> ShellError {
 fn open_with(entry: &DesktopEntry, files: &[PathBuf]) -> Result<(), ShellError> {
     let dir = files.first().and_then(|f| f.parent());
     for line in entry_lines(entry, files)? {
-        launch(&line, dir)?;
+        launch(&line, dir, &[])?;
     }
     Ok(())
 }
 
-/// Starts the program `line` names with the rest as its arguments, in `dir`, on its own: in a
-/// process group of its own (so it outlives Arke and doesn't get its signals), reading and
-/// writing nothing of Arke's. Returns once it has started.
-fn launch(line: &[OsString], dir: Option<&Path>) -> Result<(), ShellError> {
+/// Starts the program `line` names with the rest as its arguments, in `dir`, with `env` added,
+/// on its own: in a process group of its own (so it outlives Arke and doesn't get its signals),
+/// reading and writing nothing of Arke's. Returns once it has started.
+fn launch(
+    line: &[OsString],
+    dir: Option<&Path>,
+    env: &[(String, OsString)],
+) -> Result<(), ShellError> {
     use std::os::unix::process::CommandExt as _;
     use std::process::{Command, Stdio};
     let (program, args) = line.split_first().ok_or_else(no_app)?;
     let mut command = Command::new(program);
     command
         .args(args)
+        .envs(env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -191,6 +200,133 @@ fn launch(line: &[OsString], dir: Option<&Path>) -> Result<(), ShellError> {
         log::warn!("cannot wait for a launched program: {err}");
     }
     Ok(())
+}
+
+// "More options": the actions other file managers add to their menus (`file_actions`).
+
+/// The actions as read last; `None` until read once. A menu that opens is told from it whether
+/// it has "More options" at all; reading the rows reads them again.
+static ACTIONS: Mutex<Option<Arc<Catalog>>> = Mutex::new(None);
+/// What the rows of each "More options" read and not yet let go would start: by session, each
+/// row's programs by its id. The newest few only: an older one was let go without a word.
+static SESSIONS: Mutex<Vec<(u64, Vec<Vec<Launch>>)>> = Mutex::new(Vec::new());
+static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+const KEPT_SESSIONS: usize = 8;
+
+fn keep_session(session: u64, launches: Vec<Vec<Launch>>) {
+    let mut sessions = SESSIONS.lock();
+    sessions.push((session, launches));
+    let extra = sessions.len().saturating_sub(KEPT_SESSIONS);
+    sessions.drain(..extra);
+}
+
+/// The programs of `session`'s rows, let go of.
+fn take_session(session: u64) -> Option<Vec<Vec<Launch>>> {
+    let mut sessions = SESSIONS.lock();
+    let at = sessions.iter().position(|(s, _)| *s == session)?;
+    Some(sessions.remove(at).1)
+}
+
+/// Reads the actions again, and keeps them for the next menu's question.
+fn read_actions() -> Arc<Catalog> {
+    let catalog = Arc::new(Catalog::read());
+    *ACTIONS.lock() = Some(Arc::clone(&catalog));
+    catalog
+}
+
+/// Reads the actions and the type database on a thread of their own, once, so the first menu
+/// can tell whether it has "More options".
+fn read_actions_soon() {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let started = std::thread::Builder::new()
+        .name("file-actions".into())
+        .spawn(|| {
+            MimeDb::system();
+            read_actions();
+        });
+    if let Err(err) = started {
+        log::warn!("cannot read the file actions: {err}");
+    }
+}
+
+/// What a menu for `paths` is for: the folder's empty space with `background`, else the items
+/// in the first one's folder. `is_dir` tells a folder.
+fn selection_parts(
+    paths: &[(PathBuf, bool)],
+    background: bool,
+) -> Option<(Vec<file_actions::Item>, PathBuf)> {
+    let (first, _) = paths.first()?;
+    if background {
+        return Some((Vec::new(), first.clone()));
+    }
+    let items = paths
+        .iter()
+        .map(|(path, is_dir)| file_actions::Item {
+            path: path.clone(),
+            is_dir: *is_dir,
+        })
+        .collect();
+    Some((items, first.parent().unwrap_or(first).to_path_buf()))
+}
+
+/// An item's type and what it is a kind of; a file's type from its name alone with `by_name`
+/// (one the name says nothing of may be text or not).
+fn item_types(db: &MimeDb, item: &file_actions::Item, by_name: bool) -> Vec<String> {
+    if item.is_dir {
+        return vec![mime::DIRECTORY.to_owned()];
+    }
+    if !by_name {
+        return db.lineage(&db.type_of(&item.path));
+    }
+    let name = item
+        .path
+        .file_name()
+        .map_or_else(Default::default, |n| n.to_string_lossy());
+    db.lineage(db.type_of_name(&name).unwrap_or(mime::PLAIN_TEXT))
+}
+
+/// The rows as the menu draws them, each action numbered by its place in `launches`.
+fn shell_entries(
+    entries: Vec<file_actions::Entry>,
+    launches: &mut Vec<Vec<Launch>>,
+) -> Vec<ShellMenuEntry> {
+    entries
+        .into_iter()
+        .map(|entry| match entry {
+            file_actions::Entry::Action {
+                label,
+                access,
+                icon: _,
+                launches: started,
+            } => {
+                let id = u32::try_from(launches.len()).unwrap_or(u32::MAX);
+                let enabled = !started.is_empty();
+                launches.push(started);
+                ShellMenuEntry::Item {
+                    id,
+                    verb: None,
+                    label,
+                    access: access.map(|(key, at)| Access { key, at: Some(at) }),
+                    enabled,
+                    checked: false,
+                    default: false,
+                    icon: None,
+                }
+            }
+            file_actions::Entry::Submenu { label, children } => ShellMenuEntry::Submenu {
+                label,
+                access: None,
+                enabled: true,
+                icon: None,
+                children: shell_entries(children, launches),
+                lazy: None,
+            },
+            file_actions::Entry::Separator => ShellMenuEntry::Separator,
+        })
+        .collect()
 }
 
 impl Shell for SystemShell {
@@ -227,6 +363,8 @@ impl Shell for SystemShell {
             !arke_core::fs::is_ui_thread(),
             "load_places must not run on the UI thread"
         );
+        // Read at start too, so the first menu knows whether it has "More options".
+        read_actions_soon();
         let home = arke_platform::paths::home();
         let mut places = folder_places(&home);
         places.extend(drive_places(&mounts::mounts(), &home));
@@ -339,12 +477,12 @@ impl Shell for SystemShell {
         }
         let mut line = vec![program.as_os_str().to_owned()];
         line.extend(files.iter().map(|f| f.clone().into_os_string()));
-        launch(&line, program.parent())
+        launch(&line, program.parent(), &[])
     }
 
     fn open_terminal(&self, dir: &Path) -> Result<(), ShellError> {
         let terminal = Terminal::find().ok_or_else(no_terminal)?;
-        launch(&terminal.command(dir, &[]), Some(dir))
+        launch(&terminal.command(dir, &[]), Some(dir), &[])
     }
 
     fn expand_env(&self, input: &str) -> String {
@@ -401,27 +539,102 @@ impl Shell for SystemShell {
         Unported.file_icon(path, size)
     }
 
+    /// What KDE's service menus, Nemo's actions and GNOME Files' scripts have for the items.
+    /// Commands that show only with Shift held are Windows': `extended` changes nothing.
     fn shell_menu(
         &self,
         paths: &[PathBuf],
         background: bool,
-        extended: bool,
+        _extended: bool,
     ) -> Result<ShellMenu, ShellError> {
-        Unported.shell_menu(paths, background, extended)
+        debug_assert!(
+            !arke_core::fs::is_ui_thread(),
+            "shell_menu must not run on the UI thread"
+        );
+        let catalog = read_actions();
+        let db = MimeDb::system();
+        let paths: Vec<(PathBuf, bool)> = paths.iter().map(|p| (p.clone(), p.is_dir())).collect();
+        let Some((items, folder)) = selection_parts(&paths, background) else {
+            return Ok(ShellMenu::default());
+        };
+        let selection = file_actions::Selection {
+            items: &items,
+            folder: &folder,
+        };
+        let rows = catalog.menu(
+            &selection,
+            &|item| item_types(db, item, false),
+            Probe::Ask,
+            &t!("menu.scripts"),
+        );
+        let mut launches = Vec::new();
+        let entries = shell_entries(rows, &mut launches);
+        let session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
+        keep_session(session, launches);
+        Ok(ShellMenu {
+            session,
+            entries,
+            partial: false,
+            filling: Vec::new(),
+        })
+    }
+
+    /// Told from the actions read last, matched by the items' names; before they are read,
+    /// they are asked for and the row is kept.
+    fn has_shell_menu(&self, items: &[(PathBuf, bool)], background: bool) -> bool {
+        let catalog = ACTIONS.lock().clone();
+        let (Some(catalog), Some(db)) = (catalog, MimeDb::system_if_read()) else {
+            read_actions_soon();
+            return true;
+        };
+        if catalog.is_empty() {
+            return false;
+        }
+        let Some((items, folder)) = selection_parts(items, background) else {
+            return false;
+        };
+        let selection = file_actions::Selection {
+            items: &items,
+            folder: &folder,
+        };
+        !catalog
+            .menu(
+                &selection,
+                &|item| item_types(db, item, true),
+                Probe::Assume,
+                "",
+            )
+            .is_empty()
     }
 
     fn invoke_shell_menu(
         &self,
         session: u64,
         id: u32,
-        client_point: (i32, i32),
-        owner: Option<WindowRef>,
+        _client_point: (i32, i32),
+        _owner: Option<WindowRef>,
     ) -> Result<(), ShellError> {
-        Unported.invoke_shell_menu(session, id, client_point, owner)
+        let started = take_session(session)
+            .and_then(|mut rows| {
+                let id = usize::try_from(id).ok()?;
+                (id < rows.len()).then(|| rows.swap_remove(id))
+            })
+            .ok_or_else(no_app)?;
+        for program in started {
+            let line = if program.terminal {
+                Terminal::find()
+                    .ok_or_else(no_terminal)?
+                    .command(&program.dir, &program.line)
+            } else {
+                program.line
+            };
+            launch(&line, Some(&program.dir), &program.env)?;
+        }
+        Ok(())
     }
 
     fn release_shell_menu(&self, session: u64) {
-        Unported.release_shell_menu(session);
+        SESSIONS.lock().retain(|(s, _)| *s != session);
     }
 
     fn set_clipboard_text(&self, text: &str) -> Result<(), ShellError> {
