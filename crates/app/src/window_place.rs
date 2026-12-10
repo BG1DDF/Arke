@@ -60,8 +60,11 @@ fn remembered_size(
 
 /// Bounds for a window opened while another one exists: centered, in the remembered size
 /// ([`remembered_size`]), and stepped down and right past any open window already there
-/// ([`clear_of_open_windows`]), so it never opens exactly on top of one. `None` for the first window, or without
-/// a remembered size: the default size.
+/// ([`clear_of_open_windows`]), so it never opens exactly on top of one. `None` for the first
+/// window. Without a remembered size (nothing saved yet, as on a first run): on Windows `None`, the
+/// default size where the system places it, stepped off the others already; elsewhere the default
+/// size ([`default_window_size`]), stepped as above, as X11 window managers center a window
+/// without a place on top of the one before.
 pub(crate) fn later_window_bounds(
     first_window: bool,
     remembered: Option<settings::WindowPlace>,
@@ -71,7 +74,11 @@ pub(crate) fn later_window_bounds(
         return None;
     }
     let usable = main_display(cx)?.visible_bounds().size;
-    let size = remembered_size(remembered?, usable);
+    let size = match remembered {
+        Some(place) => remembered_size(place, usable),
+        None if cfg!(windows) => return None,
+        None => default_window_size(cx),
+    };
     let centered = WindowBounds::Windowed(Bounds::centered(None, size, cx));
     Some(clear_of_open_windows(centered, cx))
 }
