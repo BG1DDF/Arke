@@ -1,11 +1,13 @@
 //! A video's or audio file's details (frame size, length, bitrate) for the preview's details,
-//! from FFmpeg's `ffprobe` when it is installed: in a process of its own, ended past a time
-//! limit, as media parsers stall and crash on damaged files. Without it nothing is known, and the
-//! details show none.
+//! from FFmpeg's `ffprobe` when it is installed, else from GStreamer's discoverer in Arke's own
+//! `arke-video-host` (which prints them as `ffprobe` does): in a process of its own, ended past a
+//! time limit, as media parsers stall and crash on damaged files. Without either nothing is
+//! known, and the details show none.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 use arke_core::media_info::MediaDetails;
 use serde_json::Value;
@@ -37,8 +39,32 @@ pub fn media_details(path: &Path) -> Option<MediaDetails> {
             success: true,
             stdout,
         } => parse(&stdout),
+        Ran::NotStarted(_) => {
+            let mut command = Command::new(video_host()?);
+            command.arg("--details").arg(path);
+            match thumbnailer::run(command, TIMEOUT, true) {
+                Ran::Exited {
+                    success: true,
+                    stdout,
+                } => parse(&stdout),
+                _ => None,
+            }
+        }
         _ => None,
     }
+}
+
+/// Arke's video host, `arke-video-host` next to the running program, when it is installed
+/// there. It runs only where GStreamer is installed (it links it). Looked for once.
+pub fn video_host() -> Option<&'static Path> {
+    static HOST: OnceLock<Option<PathBuf>> = OnceLock::new();
+    HOST.get_or_init(|| {
+        let host = std::env::current_exe()
+            .ok()?
+            .with_file_name("arke-video-host");
+        host.is_file().then_some(host)
+    })
+    .as_deref()
 }
 
 /// The details in `ffprobe`'s JSON (`-show_format -show_streams`): the first video stream's

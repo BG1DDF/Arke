@@ -543,6 +543,10 @@ impl Thumbnailers {
             let mut all = Self::read(&super::xdg::data_dirs(), |program| {
                 super::apps::find_program(program).is_some()
             });
+            // Least important: only for videos no desktop thumbnailer is installed for.
+            if let Some(host) = super::ffprobe::video_host().and_then(video_host_thumbnailer) {
+                all.0.push(host);
+            }
             for thumbnailer in &mut all.0 {
                 for mime in &mut thumbnailer.types {
                     let canonical = db.canonical(mime).to_owned();
@@ -562,6 +566,37 @@ impl Thumbnailers {
             .filter(|ty| ty.as_str() != mime::OCTET_STREAM)
             .find_map(|ty| self.0.iter().find(|t| t.types.contains(ty)))
     }
+}
+
+/// The video types Arke's video host makes thumbnails of (GStreamer's usual demuxers).
+const VIDEO_TYPES: [&str; 12] = [
+    "video/mp4",
+    "video/x-m4v",
+    "video/quicktime",
+    "video/x-matroska",
+    "video/webm",
+    "video/x-msvideo",
+    "video/mpeg",
+    "video/mp2t",
+    "video/ogg",
+    "video/3gpp",
+    "video/x-flv",
+    "video/x-ms-wmv",
+];
+
+/// Arke's video host (`host`) as a thumbnailer of videos, as if a `.thumbnailer` file described
+/// it; `None` when its path can't be written in a command line.
+fn video_host_thumbnailer(host: &Path) -> Option<Thumbnailer> {
+    let path = host.to_str()?;
+    // Quoted whole (a quote can't be), `%` doubled so no code is read in it.
+    if path.contains('\'') {
+        return None;
+    }
+    Some(Thumbnailer {
+        exec: format!("'{}' --thumbnail %i %o %s", path.replace('%', "%%")),
+        program: path.to_owned(),
+        types: VIDEO_TYPES.iter().map(|&t| t.to_owned()).collect(),
+    })
 }
 
 // ─── Running programs
@@ -1176,6 +1211,41 @@ MimeType=video/mp4;video/x-matroska;application/ogg;
             all.for_types(&lineage(&["text/plain", mime::OCTET_STREAM]))
                 .is_none()
         );
+    }
+
+    /// Arke's video host thumbnails videos no desktop thumbnailer is installed for: its path is
+    /// one word, whatever it holds, and a desktop thumbnailer for the type comes first.
+    #[test]
+    fn the_video_host_thumbnails_videos_last() {
+        let host = video_host_thumbnailer(Path::new("/opt/my apps/100%/arke-video-host")).unwrap();
+        let job = Job {
+            input: Path::new("/v/a clip.mkv"),
+            uri: "file:///v/a%20clip.mkv",
+            output: Path::new("/tmp/t.png"),
+            size: 128,
+        };
+        let line: Vec<String> = command(&host.exec, &job)
+            .unwrap()
+            .into_iter()
+            .map(|w| w.into_string().unwrap())
+            .collect();
+        assert_eq!(
+            line,
+            [
+                "/opt/my apps/100%/arke-video-host",
+                "--thumbnail",
+                "/v/a clip.mkv",
+                "/tmp/t.png",
+                "128"
+            ]
+        );
+        assert!(video_host_thumbnailer(Path::new("/opt/it's/arke-video-host")).is_none());
+        let totem = parse(TOTEM).unwrap();
+        let all = Thumbnailers(vec![totem.clone(), host.clone()]);
+        let lineage = |t: &str| vec![t.to_owned()];
+        assert_eq!(all.for_types(&lineage("video/x-matroska")), Some(&totem));
+        assert_eq!(all.for_types(&lineage("video/webm")), Some(&host));
+        assert_eq!(all.for_types(&lineage("image/png")), None);
     }
 
     #[test]
