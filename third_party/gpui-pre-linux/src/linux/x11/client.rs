@@ -1872,6 +1872,40 @@ impl X11Client {
         state.clipboard_item.replace(item);
     }
 
+    pub(crate) fn write_mime_types_to_clipboard(
+        &self,
+        data: Vec<(String, Vec<u8>)>,
+    ) -> anyhow::Result<()> {
+        let mut state = self.0.borrow_mut();
+        // What `read_from_clipboard` returns while the clipboard is ours.
+        let text = data
+            .iter()
+            .find(|(mime_type, _)| {
+                mime_type == "UTF8_STRING" || mime_type == "text/plain;charset=utf-8"
+            })
+            .map(|(_, bytes)| {
+                gpui::ClipboardItem::new_string(String::from_utf8_lossy(bytes).into_owned())
+            });
+        state
+            .clipboard
+            .set_mime_types(data)
+            .map_err(|err| anyhow::anyhow!("X11: Failed to write to clipboard: {err}"))?;
+        state.clipboard_item = text;
+        Ok(())
+    }
+
+    pub(crate) fn clipboard_mime_types(&self) -> Vec<String> {
+        self.0.borrow().clipboard.mime_types()
+    }
+
+    pub(crate) fn read_mime_type_from_clipboard(&self, mime_type: &str) -> Option<Vec<u8>> {
+        self.0.borrow().clipboard.read_mime_type(mime_type)
+    }
+
+    pub(crate) fn clipboard_change_count(&self) -> u32 {
+        self.0.borrow().clipboard.change_count()
+    }
+
     pub(crate) fn read_from_primary(&self) -> Option<gpui::ClipboardItem> {
         let state = self.0.borrow_mut();
         state

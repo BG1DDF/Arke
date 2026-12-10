@@ -1542,13 +1542,13 @@ impl WaylandConnection {
             return;
         };
         if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
-            state.clipboard.set(item);
             let Some(serial) = state.serial_tracker.selection_serial() else {
                 log::warn!(
                     "Skipping Wayland clipboard ownership request because no keyboard or pointer press serial has been received"
                 );
                 return;
             };
+            state.clipboard.set(item);
             let data_source = data_device_manager
                 .create_data_source(&state.globals.qh, DataSourceKind::Clipboard);
             for mime_type in TEXT_MIME_TYPES {
@@ -1557,6 +1557,47 @@ impl WaylandConnection {
             data_source.offer(state.clipboard.self_mime());
             data_device.set_selection(Some(&data_source), serial.as_raw());
         }
+    }
+
+    pub(crate) fn write_mime_types_to_clipboard(
+        &self,
+        data: Vec<(String, Vec<u8>)>,
+    ) -> anyhow::Result<()> {
+        let mut state = self.0.borrow_mut();
+        let (Some(data_device_manager), Some(data_device)) = (
+            state.globals.data_device_manager.clone(),
+            state.data_device.clone(),
+        ) else {
+            anyhow::bail!("the compositor has no clipboard");
+        };
+        // Only a program with the focus may take the clipboard.
+        if state.mouse_focused_window.is_none() && state.keyboard_focused_window.is_none() {
+            anyhow::bail!("no window has the focus");
+        }
+        let Some(serial) = state.serial_tracker.selection_serial() else {
+            anyhow::bail!("no keyboard or pointer press serial has been received");
+        };
+        let data_source =
+            data_device_manager.create_data_source(&state.globals.qh, DataSourceKind::Clipboard);
+        for (mime_type, _) in &data {
+            data_source.offer(mime_type.clone());
+        }
+        data_source.offer(state.clipboard.self_mime());
+        state.clipboard.set_mime_types(data);
+        data_device.set_selection(Some(&data_source), serial.as_raw());
+        Ok(())
+    }
+
+    pub(crate) fn clipboard_mime_types(&self) -> Vec<String> {
+        self.0.borrow().clipboard.mime_types()
+    }
+
+    pub(crate) fn read_mime_type_from_clipboard(&self, mime_type: &str) -> Option<Vec<u8>> {
+        self.0.borrow().clipboard.read_mime_type(mime_type)
+    }
+
+    pub(crate) fn clipboard_change_count(&self) -> u32 {
+        self.0.borrow().clipboard.change_count()
     }
 
     pub(crate) fn read_from_primary(&self) -> Option<gpui::ClipboardItem> {

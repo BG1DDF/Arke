@@ -651,6 +651,32 @@ pub trait Platform: 'static {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     fn write_to_primary(&self, item: ClipboardItem);
 
+    /// Puts data on the clipboard in several MIME types at once, each with its own bytes (a
+    /// file list in the formats file managers read, say). Text among them
+    /// (`text/plain;charset=utf-8` or `UTF8_STRING`) is what [`Platform::read_from_clipboard`]
+    /// returns while it is there. Fails when the clipboard can't be taken.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn write_mime_types_to_clipboard(&self, data: Vec<(String, Vec<u8>)>) -> Result<()> {
+        let _ = data;
+        bail!("the clipboard takes no MIME types here")
+    }
+    /// The MIME types the clipboard's content is offered in. Nothing is read.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn clipboard_mime_types(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// The clipboard's content as `mime_type`; `None` when it isn't offered so or can't be read.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn read_mime_type_from_clipboard(&self, mime_type: &str) -> Option<Vec<u8>> {
+        let _ = mime_type;
+        None
+    }
+    /// A number that changes whenever the clipboard's content does, whoever changed it.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn clipboard_change_count(&self) -> u32 {
+        0
+    }
+
     #[cfg(target_os = "macos")]
     fn read_from_find_pasteboard(&self) -> Option<ClipboardItem>;
     #[cfg(target_os = "macos")]

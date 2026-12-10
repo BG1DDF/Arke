@@ -1178,6 +1178,24 @@ impl Platform for LinuxPlatform {
         self.connection.borrow().read_from_clipboard()
     }
 
+    fn write_mime_types_to_clipboard(&self, data: Vec<(String, Vec<u8>)>) -> Result<()> {
+        self.connection.borrow().write_mime_types_to_clipboard(data)
+    }
+
+    fn clipboard_mime_types(&self) -> Vec<String> {
+        self.connection.borrow().clipboard_mime_types()
+    }
+
+    fn read_mime_type_from_clipboard(&self, mime_type: &str) -> Option<Vec<u8>> {
+        self.connection
+            .borrow()
+            .read_mime_type_from_clipboard(mime_type)
+    }
+
+    fn clipboard_change_count(&self) -> u32 {
+        self.connection.borrow().clipboard_change_count()
+    }
+
     fn add_recent_document(&self, _path: &Path) {}
 }
 

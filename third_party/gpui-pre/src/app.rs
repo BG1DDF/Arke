@@ -2002,6 +2002,34 @@ impl App {
         self.platform.write_to_primary(item)
     }
 
+    /// Puts data on the clipboard in several MIME types at once, each with its own bytes.
+    /// Only available on Linux.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn write_mime_types_to_clipboard(&self, data: Vec<(String, Vec<u8>)>) -> Result<()> {
+        self.platform.write_mime_types_to_clipboard(data)
+    }
+
+    /// The MIME types the clipboard's content is offered in, without reading it.
+    /// Only available on Linux.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn clipboard_mime_types(&self) -> Vec<String> {
+        self.platform.clipboard_mime_types()
+    }
+
+    /// Reads the clipboard's content as one MIME type.
+    /// Only available on Linux.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn read_mime_type_from_clipboard(&self, mime_type: &str) -> Option<Vec<u8>> {
+        self.platform.read_mime_type_from_clipboard(mime_type)
+    }
+
+    /// A number that changes whenever the clipboard's content does.
+    /// Only available on Linux.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn clipboard_change_count(&self) -> u32 {
+        self.platform.clipboard_change_count()
+    }
+
     /// Reads data from macOS's "Find" pasteboard.
     ///
     /// Used to share the current search string between apps.

@@ -42,10 +42,12 @@ pub(crate) fn refresh_ui_settings() {
     }
 }
 
-/// [`refresh_ui_settings`], and the animation setting applied to GPUI, as on Windows.
+/// [`refresh_ui_settings`], and the animation setting applied to GPUI, as on Windows. Called
+/// first as the app starts, so it also starts the clipboard's bridge to the UI thread (once).
 pub(crate) fn sync_ui_settings(cx: &mut gpui::App) {
     refresh_ui_settings();
     cx.set_reduce_motion(!crate::motion::enabled());
+    super::clipboard::serve(cx);
 }
 
 // ─── Drives: the mount table and sysfs (`arke_platform::linux::{disks, mount_watch}`)

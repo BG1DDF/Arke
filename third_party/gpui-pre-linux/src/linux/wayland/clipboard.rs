@@ -29,6 +29,12 @@ pub(crate) struct Clipboard {
     // Internal clipboard
     contents: Option<ClipboardItem>,
     primary_contents: Option<ClipboardItem>,
+    // Data in named MIME types, offered instead of `contents`' text when there is any
+    mime_contents: Vec<(String, Vec<u8>)>,
+    // Written by us, and the compositor hasn't sent the offer for it yet
+    awaiting_own_offer: bool,
+    // Bumped on every change of the clipboard's content
+    change_count: u32,
 
     // External clipboard
     cached_read: Option<ClipboardItem>,
@@ -144,6 +150,9 @@ impl Clipboard {
 
             contents: None,
             primary_contents: None,
+            mime_contents: Vec::new(),
+            awaiting_own_offer: false,
+            change_count: 0,
 
             cached_read: None,
             current_offer: None,
@@ -154,6 +163,75 @@ impl Clipboard {
 
     pub fn set(&mut self, item: ClipboardItem) {
         self.contents = Some(item);
+        self.mime_contents.clear();
+        self.awaiting_own_offer = true;
+        self.change_count = self.change_count.wrapping_add(1);
+    }
+
+    /// Sets data in named MIME types; its text, if any, is also what [`Self::read`] returns.
+    pub fn set_mime_types(&mut self, data: Vec<(String, Vec<u8>)>) {
+        self.contents = data
+            .iter()
+            .find(|(mime_type, _)| ALLOWED_TEXT_MIME_TYPES.contains(&mime_type.as_str()))
+            .map(|(_, bytes)| {
+                ClipboardItem::new_string(String::from_utf8_lossy(bytes).into_owned())
+            });
+        self.mime_contents = data;
+        self.awaiting_own_offer = true;
+        self.change_count = self.change_count.wrapping_add(1);
+    }
+
+    /// Whether the clipboard holds what this program put there.
+    fn holds_own(&self) -> bool {
+        self.awaiting_own_offer
+            || self
+                .current_offer
+                .as_ref()
+                .is_some_and(|offer| offer.has_mime_type(&self.self_mime))
+    }
+
+    /// The MIME types the clipboard's content is offered in.
+    pub fn mime_types(&self) -> Vec<String> {
+        if self.awaiting_own_offer {
+            if self.mime_contents.is_empty() {
+                return TEXT_MIME_TYPES.iter().map(|t| t.to_string()).collect();
+            }
+            return self.mime_contents.iter().map(|(t, _)| t.clone()).collect();
+        }
+        let Some(offer) = self.current_offer.as_ref() else {
+            return Vec::new();
+        };
+        offer
+            .mime_types
+            .iter()
+            .filter(|mime_type| **mime_type != self.self_mime)
+            .cloned()
+            .collect()
+    }
+
+    /// The clipboard's content as `mime_type`. Ours is answered from memory: a read through the
+    /// compositor would wait on this very thread.
+    pub fn read_mime_type(&self, mime_type: &str) -> Option<Vec<u8>> {
+        if self.holds_own() {
+            if self.mime_contents.is_empty() && TEXT_MIME_TYPES.contains(&mime_type) {
+                let text = self.contents.as_ref().and_then(|item| item.text())?;
+                return Some(text.into_bytes());
+            }
+            return self
+                .mime_contents
+                .iter()
+                .find(|(t, _)| t == mime_type)
+                .map(|(_, bytes)| bytes.clone());
+        }
+        let offer = self.current_offer.as_ref()?;
+        if !offer.has_mime_type(mime_type) {
+            return None;
+        }
+        offer.read_bytes(&self.connection, mime_type)
+    }
+
+    pub fn change_count(&self) -> u32 {
+        self.change_count
     }
 
     pub fn set_primary(&mut self, item: ClipboardItem) {
@@ -161,6 +239,15 @@ impl Clipboard {
     }
 
     pub fn set_offer(&mut self, data_offer: Option<DataOffer<WlDataOffer>>) {
+        // Our own content coming back changes nothing: `set` already counted it. Any other offer
+        // is a change, also the same content offered again as a window gets the focus back.
+        let own = data_offer
+            .as_ref()
+            .is_some_and(|offer| offer.has_mime_type(&self.self_mime));
+        if !own {
+            self.change_count = self.change_count.wrapping_add(1);
+        }
+        self.awaiting_own_offer = false;
         self.cached_read = None;
         self.current_offer = data_offer;
     }
@@ -174,8 +261,10 @@ impl Clipboard {
         self.self_mime.clone()
     }
 
-    pub fn send(&self, _mime_type: String, fd: OwnedFd) {
-        if let Some(text) = self.contents.as_ref().and_then(|contents| contents.text()) {
+    pub fn send(&self, mime_type: String, fd: OwnedFd) {
+        if let Some((_, bytes)) = self.mime_contents.iter().find(|(t, _)| *t == mime_type) {
+            self.send_bytes(fd, bytes.clone());
+        } else if let Some(text) = self.contents.as_ref().and_then(|contents| contents.text()) {
             self.send_bytes(fd, text.as_bytes().to_owned());
         }
     }

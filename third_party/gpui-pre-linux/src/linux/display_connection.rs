@@ -196,6 +196,33 @@ impl DisplayConnection {
         dispatch!(self, connection => connection.read_from_clipboard(), headless => None)
     }
 
+    pub(crate) fn write_mime_types_to_clipboard(
+        &self,
+        data: Vec<(String, Vec<u8>)>,
+    ) -> anyhow::Result<()> {
+        dispatch!(
+            self,
+            connection => connection.write_mime_types_to_clipboard(data),
+            headless => Err(anyhow::anyhow!("no clipboard while headless"))
+        )
+    }
+
+    pub(crate) fn clipboard_mime_types(&self) -> Vec<String> {
+        dispatch!(self, connection => connection.clipboard_mime_types(), headless => Vec::new())
+    }
+
+    pub(crate) fn read_mime_type_from_clipboard(&self, mime_type: &str) -> Option<Vec<u8>> {
+        dispatch!(
+            self,
+            connection => connection.read_mime_type_from_clipboard(mime_type),
+            headless => None
+        )
+    }
+
+    pub(crate) fn clipboard_change_count(&self) -> u32 {
+        dispatch!(self, connection => connection.clipboard_change_count(), headless => 0)
+    }
+
     #[cfg(any(feature = "wayland", feature = "x11"))]
     pub(crate) fn window_identifier(
         &self,

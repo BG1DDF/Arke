@@ -551,23 +551,31 @@ impl Shell for SystemShell {
     }
 
     fn set_clipboard_files(&self, files: &ClipboardFiles) -> Result<u32, ShellError> {
-        Unported.set_clipboard_files(files)
+        super::clipboard::set_files(files)
     }
 
     fn clipboard_files(&self) -> Result<Option<(ClipboardFiles, u32)>, ShellError> {
-        Unported.clipboard_files()
+        super::clipboard::files()
     }
 
     fn clear_clipboard_if(&self, seq: u32) {
-        Unported.clear_clipboard_if(seq);
+        super::clipboard::clear_if(seq);
     }
 
     fn clipboard_seq(&self) -> u32 {
-        Unported.clipboard_seq()
+        super::clipboard::seq()
     }
 
     fn clipboard_has_files(&self) -> bool {
-        Unported.clipboard_has_files()
+        super::clipboard::has_files()
+    }
+
+    fn clipboard_has_data(&self) -> bool {
+        super::clipboard::has_data()
+    }
+
+    fn clipboard_data(&self) -> Result<Option<crate::shell::ClipboardData>, ShellError> {
+        super::clipboard::data()
     }
 
     /// On a block device of this machine that isn't removable (not a share, a RAM file system, a
@@ -689,7 +697,7 @@ impl Shell for SystemShell {
     }
 
     fn set_clipboard_text(&self, text: &str) -> Result<(), ShellError> {
-        Unported.set_clipboard_text(text)
+        super::clipboard::set_text(text)
     }
 
     /// In the desktop's file manager, over its bus interface; without one, the folder opened

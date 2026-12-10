@@ -24,7 +24,7 @@ use std::{
     collections::{HashMap, hash_map::Entry},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread::JoinHandle,
     thread_local,
@@ -37,6 +37,7 @@ use x11rb::{
     connection::Connection,
     protocol::{
         Event,
+        xfixes::{ConnectionExt as _, SelectionEventMask},
         xproto::{
             Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Property,
             PropertyNotifyEvent, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent,
@@ -139,6 +140,15 @@ struct Inner {
     handover_cv: Condvar,
 
     serve_stopped: AtomicBool,
+
+    /// Bumped on every change of the CLIPBOARD selection's content (ours as we write it, other
+    /// programs' once their TARGETS are known).
+    clipboard_changes: AtomicU32,
+    /// Bumped on every new owner of the CLIPBOARD selection, so a slow TARGETS read that a newer
+    /// owner overtook is dropped.
+    clipboard_owners: AtomicU32,
+    /// The targets another program offers the CLIPBOARD selection in, by name.
+    clipboard_targets: Mutex<Vec<String>>,
 }
 
 impl XContext {
@@ -217,6 +227,30 @@ impl Inner {
             .reply()
             .map_err(into_unknown)?;
 
+        // Told of every new owner of the clipboard, to know when its content changes. Without
+        // XFixes only our own writes count as changes.
+        let watched = server
+            .conn
+            .xfixes_query_version(5, 0)
+            .map_err(into_unknown)
+            .and_then(|cookie| cookie.reply().map_err(into_unknown))
+            .and_then(|_| {
+                server
+                    .conn
+                    .xfixes_select_selection_input(
+                        server.win_id,
+                        atoms.CLIPBOARD,
+                        SelectionEventMask::SET_SELECTION_OWNER
+                            | SelectionEventMask::SELECTION_WINDOW_DESTROY
+                            | SelectionEventMask::SELECTION_CLIENT_CLOSE,
+                    )
+                    .map_err(into_unknown)
+            })
+            .and_then(|_| server.conn.flush().map_err(into_unknown));
+        if let Err(error) = watched {
+            log::info!("Not watching the clipboard's owner: {error}");
+        }
+
         Ok(Self {
             display: display.to_owned(),
             server,
@@ -227,6 +261,9 @@ impl Inner {
             handover_state: Mutex::new(ManagerHandoverState::Idle),
             handover_cv: Condvar::new(),
             serve_stopped: AtomicBool::new(false),
+            clipboard_changes: AtomicU32::new(0),
+            clipboard_owners: AtomicU32::new(0),
+            clipboard_targets: Mutex::new(Vec::new()),
         })
     }
 
@@ -252,6 +289,10 @@ impl Inner {
             .map_err(|_| Error::ClipboardOccupied)?;
 
         self.server.conn.flush().map_err(into_unknown)?;
+
+        if matches!(selection, ClipboardKind::Clipboard) {
+            self.clipboard_changes.fetch_add(1, Ordering::AcqRel);
+        }
 
         // Just setting the data, and the `serve_requests` will take care of the rest.
         let selection = self.selection_of(selection);
@@ -832,6 +873,62 @@ impl Inner {
             "The handover was not finished and the condvar didn't time out, yet the condvar wait ended. This should be unreachable.",
         ))
     }
+
+    /// The CLIPBOARD selection has a new owner (`NONE` when it has none). Another program's
+    /// targets are asked for on a thread of their own, as its answer may be slow, and the change
+    /// is counted once they are known.
+    fn clipboard_owner_changed(self: &Arc<Self>, owner: u32) {
+        let generation = self.clipboard_owners.fetch_add(1, Ordering::AcqRel) + 1;
+        if owner == self.server.win_id {
+            // Our own write, counted as it was made.
+            return;
+        }
+        if owner == NONE {
+            self.clipboard_targets.lock().clear();
+            self.clipboard_changes.fetch_add(1, Ordering::AcqRel);
+            return;
+        }
+        let inner = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("Clipboard targets".to_owned())
+            .spawn(move || {
+                let targets = XContext::new(&inner.display)
+                    .and_then(|reader| {
+                        inner.read_single(&reader, ClipboardKind::Clipboard, inner.atoms.TARGETS)
+                    })
+                    .map(|data| {
+                        Self::parse_formats(&data.bytes)
+                            .into_iter()
+                            .map(|atom| inner.atom_name(atom).to_owned())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_else(|err| {
+                        log::trace!("Clipboard TARGETS query failed with {err:?}");
+                        Vec::new()
+                    });
+                let mut cached = inner.clipboard_targets.lock();
+                if inner.clipboard_owners.load(Ordering::Acquire) == generation {
+                    *cached = targets;
+                    inner.clipboard_changes.fetch_add(1, Ordering::AcqRel);
+                }
+            });
+        if let Err(error) = spawned {
+            log::error!("Failed to read the clipboard's targets: {error}");
+        }
+    }
+
+    /// The names of the targets the CLIPBOARD selection is offered in.
+    fn clipboard_target_names(&self) -> Vec<String> {
+        if !self.is_owner(ClipboardKind::Clipboard).unwrap_or(false) {
+            return self.clipboard_targets.lock().clone();
+        }
+        let data_list = self.clipboard.data.read();
+        data_list
+            .iter()
+            .flatten()
+            .map(|data| self.atom_name(data.format).to_owned())
+            .collect()
+    }
 }
 
 fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>> {
@@ -940,6 +1037,11 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                     }
                 }
             }
+            Event::XfixesSelectionNotify(event) => {
+                if event.selection == context.atoms.CLIPBOARD {
+                    context.clipboard_owner_changed(event.owner);
+                }
+            }
             _event => {
                 // May be useful for debugging but nothing else really.
                 //log::trace!("Received unwanted event: {:?}", event);
@@ -978,6 +1080,16 @@ impl Clipboard {
             inner: Arc::clone(&ctx),
             server_handle: join_handle,
         });
+        // What another program put on the clipboard before it was watched.
+        if let Some(owner) = ctx
+            .server
+            .conn
+            .get_selection_owner(ctx.atoms.CLIPBOARD)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+        {
+            ctx.clipboard_owner_changed(owner.owner);
+        }
         Ok(Self { inner: ctx })
     }
 
@@ -1074,6 +1186,57 @@ impl Clipboard {
 
     pub fn is_owner(&self, selection: ClipboardKind) -> bool {
         self.inner.is_owner(selection).unwrap_or(false)
+    }
+
+    /// The atom named `name`; `None` when it can't be had, or with `only_if_exists` when no
+    /// program has made it yet (so none offers data under it).
+    fn atom(&self, name: &str, only_if_exists: bool) -> Option<Atom> {
+        let atom = self
+            .inner
+            .server
+            .conn
+            .intern_atom(only_if_exists, name.as_bytes())
+            .ok()?
+            .reply()
+            .ok()?
+            .atom;
+        (atom != NONE).then_some(atom)
+    }
+
+    /// Takes the CLIPBOARD selection with data in named MIME types (also target names, like
+    /// `UTF8_STRING`).
+    pub(crate) fn set_mime_types(&self, data: Vec<(String, Vec<u8>)>) -> Result<()> {
+        let mut entries = Vec::with_capacity(data.len());
+        for (mime_type, bytes) in data {
+            let format = self
+                .atom(&mime_type, false)
+                .ok_or_else(|| Error::unknown(format!("no atom for {mime_type}")))?;
+            entries.push(ClipboardData { bytes, format });
+        }
+        self.inner
+            .write(entries, ClipboardKind::Clipboard, WaitConfig::None)
+    }
+
+    /// The MIME types (target names) the CLIPBOARD selection is offered in.
+    pub(crate) fn mime_types(&self) -> Vec<String> {
+        self.inner.clipboard_target_names()
+    }
+
+    /// The CLIPBOARD selection's content as `mime_type`.
+    pub(crate) fn read_mime_type(&self, mime_type: &str) -> Option<Vec<u8>> {
+        let format = self.atom(mime_type, true)?;
+        match self.inner.read(&[format], ClipboardKind::Clipboard) {
+            Ok(data) => Some(data.bytes),
+            Err(err) => {
+                log::debug!("X11: Failed to read {mime_type} from the clipboard: {err}");
+                None
+            }
+        }
+    }
+
+    /// A number that changes whenever the CLIPBOARD selection's content does.
+    pub(crate) fn change_count(&self) -> u32 {
+        self.inner.clipboard_changes.load(Ordering::Acquire)
     }
 }
 
