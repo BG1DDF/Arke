@@ -897,6 +897,70 @@ fn item_checkboxes_add_to_the_selection(cx: &mut TestAppContext) {
     assert!(view.update(cx, |v, _| v.selection.is_empty()));
 }
 
+/// A marquee in grouped Icons view, scrolled far down, takes the tiles drawn under it: the one a
+/// click there picks, and others of its row (#1182). It used to take a row above, more so the
+/// further down.
+#[gpui::test]
+fn a_marquee_in_grouped_icons_takes_the_tiles_under_it(cx: &mut TestAppContext) {
+    use crate::settings::SettingsStore;
+    use gpui::{Modifiers, MouseButton, point, px};
+    let fs = FakeFs::new();
+    let names: Vec<String> = (b'a'..=b'z')
+        .flat_map(|c| (0..20).map(move |i| format!("{}{i:02}.txt", c as char)))
+        .collect();
+    fs.insert_dir(r"C:\g", names.iter().map(|n| file(n, 1)).collect());
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\g");
+    wait_until(cx, &view, "load", loaded(r"C:\g"));
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| st.group_rows = true, cx));
+    });
+    // At 125% a tile is 245 px tall: a quarter of it isn't a whole pixel.
+    crate::theme::set_scale(125);
+    view.update(cx, |v, cx| {
+        v.pick_icon_size(crate::explorer::IconSize::LADDER[7], cx);
+    });
+    cx.run_until_parked();
+    // Far down: near the last group.
+    view.update(cx, |v, cx| {
+        v.scroll_to_item_for_test(names.len() - 5);
+        cx.notify();
+    });
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    let (bounds, tile, left) = view.update(cx, |v, _| {
+        (v.list_bounds_for_test(), v.tile(), v.grid_left_for_test())
+    });
+    let mut checked = 0;
+    for step in 1..16 {
+        // Down the second column.
+        let at = point(
+            bounds.left() + left + tile.w * 1.5,
+            bounds.top() + bounds.size.height * (step as f32 / 16.),
+        );
+        cx.simulate_click(at, Modifiers::none());
+        let clicked = view.update(cx, |v, _| selected_names(v));
+        if clicked.len() != 1 {
+            // A header or the space after a short row.
+            continue;
+        }
+        // From the empty margin left of the grid to that point.
+        let from = point(bounds.left() + left / 2., at.y - px(2.));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(at, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        let boxed = view.update(cx, |v, _| selected_names(v));
+        assert!(
+            boxed.contains(&clicked[0]) && boxed.len() == 2,
+            "the box takes the clicked tile and the one before it: {boxed:?}, clicked {clicked:?}"
+        );
+        checked += 1;
+    }
+    assert!(checked > 3, "enough tiles were under the points: {checked}");
+    crate::theme::set_scale(100);
+}
+
 /// Grouped details: sections by sort column; headers take rows but aren't items. Clicking a header
 /// selects its section, and the keyboard steps item by item, skipping headers.
 #[gpui::test]
