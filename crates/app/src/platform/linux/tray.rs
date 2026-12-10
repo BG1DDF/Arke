@@ -17,6 +17,15 @@ pub(crate) fn install() -> Option<flume::Receiver<TrayCommand>> {
     icon::install(labels, ICON)
 }
 
+/// Gives GPUI the activation token the desktop sent with the click being handled, for the window
+/// it opens or brings to the front: on Wayland a window raised without one stays where it is
+/// (GNOME only says it is ready).
+pub(crate) fn apply_activation_token(cx: &mut gpui::App) {
+    if let Some(token) = icon::take_activation_token() {
+        cx.set_activation_token(token);
+    }
+}
+
 /// The menu's words in the current language; `update` is the version of an update found.
 fn labels(update: Option<&str>) -> icon::Labels {
     icon::Labels {

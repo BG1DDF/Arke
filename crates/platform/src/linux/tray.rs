@@ -51,6 +51,17 @@ static SHOWN: Mutex<Shown> = Mutex::new(Shown {
     update: None,
 });
 
+/// The xdg-activation token the desktop gave with the last click on the icon or its menu (the
+/// SNI host's `ProvideXdgActivationToken`, which GNOME's AppIndicator extension and KDE Plasma
+/// send), until the UI thread takes it ([`take_activation_token`]).
+static ACTIVATION_TOKEN: Mutex<Option<String>> = Mutex::new(None);
+
+/// The activation token that came with the last click, once: given to the window that click
+/// opens or brings back, so Wayland lets it take the focus instead of only saying it is ready.
+pub fn take_activation_token() -> Option<String> {
+    ACTIVATION_TOKEN.lock().take()
+}
+
 /// Sets up the command receiver (once); `labels` gives the menu's words each time it opens and
 /// `icon_png` is the icon as a PNG. Show the icon separately with [`set_visible`].
 pub fn install(
@@ -189,6 +200,9 @@ struct Item {
 
 impl Item {
     fn send(&self, command: TrayCommand) {
+        // Only known while ksni runs this click's handler; kept for the UI thread, which handles
+        // the command later. A click without one clears a token left from an earlier click.
+        *ACTIVATION_TOKEN.lock() = ksni::current_xdg_activation_token();
         // Ignored: the receiver is gone only as Arke quits.
         let _ = self.commands.send(command);
     }
