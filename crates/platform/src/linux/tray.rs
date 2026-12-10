@@ -227,8 +227,15 @@ impl ksni::Tray for Item {
         "Arke".to_owned()
     }
 
+    /// Arke's icon name only when the icon theme has it: GNOME's AppIndicator extension shows a
+    /// placeholder for a name it can't find and never falls back to [`Self::icon_pixmap`], so a
+    /// copy that isn't installed (a portable one, a build) gives no name and its pixels are shown.
     fn icon_name(&self) -> String {
-        crate::linux::APP_ID.to_owned()
+        if themed_icon() {
+            crate::linux::APP_ID.to_owned()
+        } else {
+            String::new()
+        }
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
@@ -270,6 +277,29 @@ impl ksni::Tray for Item {
         out.push(Self::entry(labels.quit, TrayCommand::Quit));
         out
     }
+}
+
+/// Whether Arke's icon is installed where every icon theme finds it, as the packages and
+/// `install.sh` put it. Looked up once, on the UI thread (ksni asks as it makes the icon): so by
+/// the files alone, not through the desktop's icon theme, whose name may wait on the portal.
+fn themed_icon() -> bool {
+    static FOUND: OnceLock<bool> = OnceLock::new();
+    *FOUND.get_or_init(|| icon_installed(&crate::linux::icons::base_dirs(), crate::linux::APP_ID))
+}
+
+/// Whether one of the icon folders `bases` has the icon `name`: in `hicolor`, the theme every
+/// theme falls back to, at any size, or loose (`/usr/share/pixmaps`).
+fn icon_installed(bases: &[std::path::PathBuf], name: &str) -> bool {
+    let has = |dir: &std::path::Path| {
+        ["png", "svg", "xpm"]
+            .iter()
+            .any(|ext| dir.join(format!("{name}.{ext}")).is_file())
+    };
+    bases.iter().any(|base| {
+        has(base)
+            || std::fs::read_dir(base.join("hicolor"))
+                .is_ok_and(|sizes| sizes.flatten().any(|size| has(&size.path().join("apps"))))
+    })
 }
 
 /// `png` as the pixels a StatusNotifierItem takes: ARGB, one pixel after another, bytes in
@@ -328,6 +358,30 @@ mod tests {
                 _ => "?".to_owned(),
             })
             .collect()
+    }
+
+    #[test]
+    fn the_icon_counts_as_installed_in_hicolor_or_loose() {
+        let dir = tempfile::tempdir().unwrap();
+        let icons = dir.path().join("icons");
+        let pixmaps = dir.path().join("pixmaps");
+        let bases = [icons.clone(), pixmaps.clone()];
+        assert!(!icon_installed(&bases, "a.b.App"));
+
+        let other = icons.join("Adwaita/48x48/apps");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("a.b.App.png"), b"").unwrap();
+        assert!(!icon_installed(&bases, "a.b.App"), "only in one theme");
+
+        let sized = icons.join("hicolor/256x256/apps");
+        std::fs::create_dir_all(&sized).unwrap();
+        std::fs::write(sized.join("a.b.App.png"), b"").unwrap();
+        assert!(icon_installed(&bases, "a.b.App"));
+        assert!(!icon_installed(&bases, "a.b.Other"));
+
+        std::fs::create_dir_all(&pixmaps).unwrap();
+        std::fs::write(pixmaps.join("a.b.Other.svg"), b"").unwrap();
+        assert!(icon_installed(&bases, "a.b.Other"));
     }
 
     #[test]
