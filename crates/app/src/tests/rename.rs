@@ -245,13 +245,23 @@ fn a_new_folder_shows_without_a_change_notice(cx: &mut TestAppContext) {
     wait_until(cx, &view, "load", loaded(r"C:\quiet"));
     wait_watcher(&fs, dir_path);
     cx.simulate_keystrokes("ctrl-shift-n");
-    cx.run_until_parked();
-    cx.executor()
-        .advance_clock(std::time::Duration::from_millis(600));
     let name = t!("ops.new_folder_name").into_owned();
-    wait_until(cx, &view, "the new folder shows, in rename mode", |v| {
+    // The operation ends on a thread of its own, and the wait for a change notice starts only
+    // then: the test clock moves on until it has, however late that is on a busy machine.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !view.update(cx, |v, _| {
         v.renaming.as_ref().is_some_and(|r| *r.name == *name)
-    });
+    }) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for: the new folder shows, in rename mode"
+        );
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 /// Multi-item rename: items keep their extensions and are sent as one operation. A folder, a
