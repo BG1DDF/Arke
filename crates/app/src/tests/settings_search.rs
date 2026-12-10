@@ -180,6 +180,10 @@ const START_MENU: &str = if cfg!(windows) {
     "settings.start_menu_linux"
 };
 
+/// The rows that change only what Windows does: other systems don't show them, so their search
+/// doesn't find them either.
+const WINDOWS_ONLY: &[&str] = &["settings.fast_copy", "settings.fast_recycle"];
+
 /// Every row the pages had before they were rearranged is found by its name, on the page it
 /// moved to (each page notes its rows under its own index).
 #[gpui::test]
@@ -317,10 +321,17 @@ fn every_page_is_searched(cx: &mut TestAppContext) {
             cx.simulate_input(&title);
             settle(cx);
             let found = hits(cx);
-            assert!(
-                found.contains(&(*page, title.clone())),
-                "{title} on page {page}: {found:?}"
-            );
+            if cfg!(windows) || !WINDOWS_ONLY.contains(key) {
+                assert!(
+                    found.contains(&(*page, title.clone())),
+                    "{title} on page {page}: {found:?}"
+                );
+            } else {
+                assert!(
+                    !found.iter().any(|(_, hit)| *hit == title),
+                    "{title} is Windows' own: {found:?}"
+                );
+            }
         }
     }
 }

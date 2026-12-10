@@ -1028,6 +1028,8 @@ pub(super) static ROWS: &[Row] = &[
         "settings.fast_copy",
         files::fast_copy,
     )
+    // Windows' own copy engine is what it stands in for; elsewhere Arke always copies itself.
+    .when(|_| cfg!(windows))
     .holds(on_off!(fast_copy)),
     Row::new(
         (P::FileOps, G::Copy, 30),
@@ -1050,6 +1052,8 @@ pub(super) static ROWS: &[Row] = &[
         files::fast_recycle,
     )
     .words(&["recycle bin", "delete"])
+    // Stands in for the Recycle Bin's slow shell path; the desktop trash has none to skip.
+    .when(|_| cfg!(windows))
     .holds(on_off!(fast_recycle)),
     Row::new(
         (P::FileOps, G::Delete, 20),
