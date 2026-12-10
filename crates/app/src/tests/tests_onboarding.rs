@@ -213,7 +213,7 @@ fn the_recommended_values_leave_windows_alone(cx: &mut TestAppContext) {
         t!("welcome.sum_source"),
         t!("welcome.sum_look"),
         t!("welcome.sum_connect"),
-        t!("welcome.sum_pins"),
+        t!(crate::onboarding::SUM_PINS),
     ] {
         assert!(
             cells.iter().any(|c| c.starts_with(&format!("{title}: "))),

@@ -48,7 +48,7 @@ use super::settings_panel::{self as panel, OnPick, TileLook};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::keynav::KeyStop as _;
-use crate::onboarding::{Connect, Item, Source, Takeover};
+use crate::onboarding::{self, Connect, Item, Source, Takeover};
 use crate::settings::{
     DarkShade, Density, Material, Settings, SettingsStore, TabLayout, ThemeMode,
 };
@@ -574,12 +574,12 @@ impl WelcomePage {
         );
         let pins = match &self.pins {
             Pins::Reading => (
-                t!("onboarding.pins_reading").into_owned(),
-                t!("onboarding.pins_desc").into_owned(),
+                t!(onboarding::PINS_READING).into_owned(),
+                t!(onboarding::PINS_DESC).into_owned(),
             ),
             Pins::Failed => (
                 t!("welcome.pins_nothing").into_owned(),
-                t!("onboarding.pins_failed").into_owned(),
+                t!(onboarding::PINS_FAILED).into_owned(),
             ),
             Pins::Read(list) => {
                 let names: Vec<String> = list
@@ -590,12 +590,12 @@ impl WelcomePage {
                 if names.is_empty() {
                     (
                         t!("welcome.pins_nothing").into_owned(),
-                        t!("onboarding.pins_desc").into_owned(),
+                        t!(onboarding::PINS_DESC).into_owned(),
                     )
                 } else {
                     (
                         tn!("welcome.pins_value", names.len()).into_owned(),
-                        t!("welcome.pins_sub", names = names.join(", ")).into_owned(),
+                        t!(onboarding::PINS_SUB, names = names.join(", ")).into_owned(),
                     )
                 }
             }
@@ -604,7 +604,7 @@ impl WelcomePage {
             t!("welcome.sum_source"),
             t!("welcome.sum_look"),
             t!("welcome.sum_connect"),
-            t!("welcome.sum_pins"),
+            t!(onboarding::SUM_PINS),
         ];
         let cells = Section::ALL
             .into_iter()
@@ -993,8 +993,8 @@ impl WelcomePage {
                 .into_any_element()
         };
         let body = match &self.pins {
-            Pins::Reading => note("welcome-pins-reading", t!("onboarding.pins_reading")),
-            Pins::Failed => note("welcome-pins-failed", t!("onboarding.pins_failed")),
+            Pins::Reading => note("welcome-pins-reading", t!(onboarding::PINS_READING)),
+            Pins::Failed => note("welcome-pins-failed", t!(onboarding::PINS_FAILED)),
             Pins::Read(list) if list.is_empty() => {
                 note("welcome-pins-none", t!("onboarding.pins_none"))
             }
@@ -1014,7 +1014,7 @@ impl WelcomePage {
         };
         section_frame(
             Section::Pins,
-            (t!("onboarding.pins_title"), t!("onboarding.pins_desc")),
+            (t!(onboarding::PINS_TITLE), t!(onboarding::PINS_DESC)),
             body,
         )
     }

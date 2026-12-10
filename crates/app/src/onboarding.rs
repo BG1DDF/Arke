@@ -341,6 +341,44 @@ pub(crate) const KEEP_TITLE: &str = if cfg!(windows) {
     "onboarding.takeover_off_linux"
 };
 
+/// The folders the first run brings into the favorites, and where from: File Explorer's Quick
+/// access, or on Linux the file manager's bookmarks (GTK's, which GNOME Files, Caja, Nemo and
+/// Thunar share): `(title, description, reading, failed, summary, summary line)`.
+const fn pins_keys() -> [&'static str; 6] {
+    if cfg!(windows) {
+        [
+            "onboarding.pins_title",
+            "onboarding.pins_desc",
+            "onboarding.pins_reading",
+            "onboarding.pins_failed",
+            "welcome.sum_pins",
+            "welcome.pins_sub",
+        ]
+    } else {
+        [
+            "onboarding.pins_title_linux",
+            "onboarding.pins_desc_linux",
+            "onboarding.pins_reading_linux",
+            "onboarding.pins_failed_linux",
+            "welcome.sum_pins_linux",
+            "welcome.pins_sub_linux",
+        ]
+    }
+}
+
+/// The pins section's title ([`pins_keys`]).
+pub(crate) const PINS_TITLE: &str = pins_keys()[0];
+/// Its description.
+pub(crate) const PINS_DESC: &str = pins_keys()[1];
+/// While the pins are read.
+pub(crate) const PINS_READING: &str = pins_keys()[2];
+/// When they can't be.
+pub(crate) const PINS_FAILED: &str = pins_keys()[3];
+/// The section's name in the welcome page's summary.
+pub(crate) const SUM_PINS: &str = pins_keys()[4];
+/// The summary's line under the folders' names (`%{names}`).
+pub(crate) const PINS_SUB: &str = pins_keys()[5];
+
 /// How Arke takes over from File Explorer (the page's third section). The same three switches as
 /// Settings › Integration, with the same rules: taking over needs Arke to keep running in the
 /// background, and Win+E only means something while Arke opens folders.
