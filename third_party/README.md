@@ -154,6 +154,13 @@ for:
   the layouts and one set of pipelines per surface format, alpha mode and shader variant, and
   every renderer takes them from there; a recovered device starts with a new context, so none
   outlive their device. The same menu now shows in about 32 ms.
+- Shared video frames (`src/wgpu_renderer.rs` `prepare_surfaces`, `SurfaceTextures`,
+  `ycbcr_to_rgb`, the `Surfaces` batch; `src/shaders.wgsl` `SurfaceParams::ycbcr_to_rgb`): draws
+  gpui-pre's `SharedFrames` (see there), which upstream drew nothing for on Linux. Each surface's
+  NV12 frame goes into an R8 luma and an RG8 chroma texture kept while the surface is drawn and
+  written again only for a frame with a new serial, then through the surfaces pipeline. The
+  YCbCr to RGB matrix comes with the frame (BT.601, BT.709 or BT.2020, limited or full range);
+  upstream's shader hard-coded BT.601 limited range.
 
 ## gpui-pre-windows 0.3.14
 
@@ -739,6 +746,14 @@ With them, tests read what a screen reader is given through `Window::debug_a11y_
   `FileDragOutcome`; `src/platform.rs` `PlatformWindow::start_file_drag_out`, no drag by default;
   `src/window.rs` `Window::start_file_drag_out`): starts the system's drag and keeps the app's
   own drag aside, so it comes back when the system's drag returns over the window.
+- Shared video frames on Linux and FreeBSD (`src/elements/surface.rs` `SurfaceSource::SharedFrames`,
+  `SharedFrames`, `FrameSource`, `Nv12Frame`, `YCbCrMatrix`, and `surface` there too;
+  `src/scene.rs` `PaintSurface::frames`; `src/window.rs` `Window::paint_shared_frames`): the
+  `surface` element draws the current frame of a ring of NV12 pictures another process shares,
+  fitted like an image. The renderer reads it through `FrameSource::read` when it draws, not when
+  the scene is painted, so as with `SharedTexture` a new frame costs `Window::request_present`,
+  not a render of the views; a frame's serial says whether it is new. gpui-pre-wgpu draws it (see
+  there). Arke plays Quick Look's videos on Linux with it (#37); Windows and macOS are unchanged.
 
 The `examples`, `tests` and `benches` folders and their
 `Cargo.toml` entries are left out. Offered upstream; drop this copy once a gpui-pre has it.
