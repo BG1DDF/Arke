@@ -1545,7 +1545,8 @@ impl Workspace {
     }
 
     /// Once per run, as soon as the settings are loaded: on a first run (no settings file yet),
-    /// the page opens over the first tab.
+    /// the page opens over the first tab, or in a tab of its own beside a folder the window was
+    /// opened on, so Get started doesn't turn the folder asked for into Home.
     pub(super) fn welcome_on_startup(window: &Window, cx: &mut Context<Self>) {
         if cx.try_global::<WelcomeDecided>().is_some() {
             return;
@@ -1567,7 +1568,8 @@ impl Workspace {
         if due {
             // After this frame, so the start tab is in place first.
             cx.defer_in(window, |this, window, cx| {
-                this.open_welcome(true, None, window, cx);
+                let over_start_tab = !this.opened_on_folder;
+                this.open_welcome(over_start_tab, None, window, cx);
             });
         }
     }

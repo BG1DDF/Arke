@@ -50,6 +50,7 @@ pub(crate) fn open_session_windows(
                     bounds,
                     display: restored.and_then(|r| r.display),
                     focus: false,
+                    on_folder: false,
                 };
                 open_workspace_window(cx, &services, start, None, Instant::now(), None)
             });
@@ -263,6 +264,7 @@ pub(crate) fn open_explorer_window(
                 .or_else(|| later_window_bounds(first_window, remembered, cx)),
             display: restored.and_then(|r| r.display),
             focus: true,
+            on_folder: matches!(asked.target, Target::Folder(_)),
         };
         let wait_for_session = first_window && !loaded && bench.is_none();
         let handle = open_workspace_window(cx, services, start, bench, started_at, received)?;
@@ -299,6 +301,7 @@ pub(crate) fn open_explorer_window(
             .or_else(|| later_window_bounds(first_window, remembered, cx)),
         display: restored.and_then(|r| r.display),
         focus: true,
+        on_folder: false,
     };
     let handle = open_workspace_window(cx, services, start, bench, started_at, received)?;
     // The pinned tabs in front of the last folder (#1107); a start on Home gets them as it
@@ -340,6 +343,7 @@ pub(crate) fn open_moved_tab_window(
         bounds: Some(WindowBounds::Windowed(bounds)),
         display,
         focus: true,
+        on_folder: false,
     };
     let handle = open_workspace_window(cx, services, start, None, Instant::now(), None)?;
     handle
@@ -361,6 +365,8 @@ struct WindowStart {
     display: Option<gpui::DisplayId>,
     /// Takes the foreground; the other windows of a restored session open behind.
     focus: bool,
+    /// Opened on a folder asked for (`Workspace::mark_opened_on_folder`).
+    on_folder: bool,
 }
 
 /// What Arke's windows go by for the desktop (Wayland's `app_id`, X11's `WM_CLASS`): the id of its
@@ -436,6 +442,9 @@ fn open_workspace_window(
                 // Before the first frame, which `open_window` draws before it returns.
                 if let Some(received) = received {
                     workspace.time_from_request(received);
+                }
+                if start.on_folder {
+                    workspace.mark_opened_on_folder();
                 }
                 workspace
             })
