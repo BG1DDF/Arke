@@ -399,7 +399,9 @@ fn the_collapsed_sidebar_shows_a_favorites_custom_icon(cx: &mut TestAppContext) 
 }
 
 /// Ejecting a USB drive from its card on Home: when the drive is in use the notice says so on
-/// Home itself, which covers the folder's list where notices otherwise show.
+/// Home itself, which covers the folder's list where notices otherwise show. It offers Retry, by
+/// Arke again, and "Eject with Windows", by the shell's own eject, which asks Windows whether to
+/// force it: Arke never does.
 #[gpui::test]
 fn a_failed_eject_from_home_is_said_on_home(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
@@ -424,13 +426,42 @@ fn a_failed_eject_from_home_is_said_on_home(cx: &mut TestAppContext) {
     refresh(cx);
     side_menus::right_click(cx, "home-card USB Drive (E:)");
     side_menus::pick(cx, &t!("sidebar.eject"));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while cx.debug_bounds("toast-notice-text").is_none() {
-        if Instant::now() >= deadline {
-            let text = view.read_with(cx, |v, _| v.notice.text.clone());
-            panic!("no notice on Home; the pane's notice: {text:?}");
+    let wait_for = |cx: &mut VisualTestContext, done: &dyn Fn(&mut VisualTestContext) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(cx) {
+            if Instant::now() >= deadline {
+                let text = view.read_with(cx, |v, _| v.notice.text.clone());
+                panic!("not as expected; the pane's notice: {text:?}");
+            }
+            refresh(cx);
+            std::thread::sleep(Duration::from_millis(20));
         }
-        refresh(cx);
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    };
+    wait_for(cx, &|cx| cx.debug_bounds("toast-notice-action-1").is_some());
+    let labels = view.read_with(cx, |v, _| {
+        v.notice
+            .actions
+            .iter()
+            .map(|a| a.label.to_string())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        labels,
+        [
+            t!("toast.retry").into_owned(),
+            t!("eject.with_windows").into_owned()
+        ]
+    );
+    let press = |cx: &mut VisualTestContext, selector: &'static str| {
+        let at = cx.debug_bounds(selector).expect("drawn").center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    press(cx, "toast-notice-action-0");
+    wait_for(cx, &|_| shell.ejects.lock().len() == 2);
+    wait_for(cx, &|cx| cx.debug_bounds("toast-notice-action-1").is_some());
+    press(cx, "toast-notice-action-1");
+    wait_for(cx, &|_| !shell.windows_ejects.lock().is_empty());
+    assert_eq!(*shell.windows_ejects.lock(), [PathBuf::from(r"E:\")]);
+    assert_eq!(shell.ejects.lock().len(), 2, "Arke didn't try again itself");
 }

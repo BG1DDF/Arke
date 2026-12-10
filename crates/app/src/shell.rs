@@ -1364,6 +1364,13 @@ pub(crate) trait Shell: Send + Sync + 'static {
         let _ = root;
         Err(ShellError::Unsupported)
     }
+    /// Ejects a drive with the shell's own `eject` verb, as File Explorer's menu does, after
+    /// [`Self::eject_drive`] was refused: when a program holds the drive Windows asks itself
+    /// (Retry, Continue), and forcing it is its call, not Arke's. Background thread.
+    fn eject_with_windows(&self, root: &Path) -> Result<(), ShellError> {
+        let _ = root;
+        Err(ShellError::Unsupported)
+    }
     /// Windows "Choose another app" dialog, as Explorer opens it, with "Always" (saved by
     /// Windows itself, never by Arke). Background thread.
     fn choose_app(&self, path: &Path, owner: Option<WindowRef>) -> Result<(), ShellError> {

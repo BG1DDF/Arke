@@ -1662,6 +1662,19 @@ impl Shell for WinShell {
         )?)
     }
 
+    fn eject_with_windows(&self, root: &Path) -> Result<(), ShellError> {
+        debug_assert!(
+            !arke_core::fs::is_ui_thread(),
+            "eject_with_windows must not run on the UI thread"
+        );
+        // In the menu host: the drive's verb loads third-party extensions.
+        match crate::shell_host::eject_with_verb(root) {
+            Some(Ok(())) => Ok(()),
+            Some(Err(reason)) => Err(crate::shell::EjectError::Shell(reason).into()),
+            None => Err(ShellError::Unsupported),
+        }
+    }
+
     fn choose_app(&self, path: &Path, owner: Option<WindowRef>) -> Result<(), ShellError> {
         debug_assert!(
             !arke_core::fs::is_ui_thread(),

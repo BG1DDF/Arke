@@ -1654,6 +1654,9 @@ impl Shell for RemoteShell {
     fn eject_drive(&self, root: &Path) -> Result<(), ShellError> {
         self.inner.eject_drive(root)
     }
+    fn eject_with_windows(&self, root: &Path) -> Result<(), ShellError> {
+        self.inner.eject_with_windows(root)
+    }
     fn format_drive(&self, root: &Path, owner: Option<WindowRef>) -> Result<(), ShellError> {
         if remote(root).is_some() {
             return Err(ShellError::NotOnRemote);
