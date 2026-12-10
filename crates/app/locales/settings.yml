@@ -2855,6 +2855,18 @@ settings.about_tagline:
   ru: "Быстрый проводник для Windows"
   fr: "Un explorateur de fichiers rapide pour Windows"
   ko: "Windows용 빠른 파일 탐색기"
+# The same line on Linux.
+settings.about_tagline_linux:
+  en: A fast file explorer for Linux
+  zh-TW: 快速的 Linux 檔案管理員
+  zh-CN: 快速的 Linux 文件管理器
+  de: Ein schneller Dateimanager für Linux
+  es: Un explorador de archivos rápido para Linux
+  pt-BR: Um explorador de arquivos rápido para Linux
+  ja: Linux 向けの高速なファイル マネージャー
+  ru: "Быстрый файловый менеджер для Linux"
+  fr: "Un explorateur de fichiers rapide pour Linux"
+  ko: "Linux용 빠른 파일 관리자"
 settings.version_line:
   en: "Version %{version}"
   zh-TW: "版本 %{version}"
