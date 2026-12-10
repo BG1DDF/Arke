@@ -207,6 +207,35 @@ fn open_with(entry: &DesktopEntry, files: &[PathBuf]) -> Result<(), ShellError> 
     Ok(())
 }
 
+/// Puts the files Arke opened with `entry` on the desktop's recent files (`recently-used.xbel`),
+/// as GNOME Files does for the files it opens, and as Windows lists the files File Explorer opens
+/// in Recent items: GTK's file dialogs, the desktop's and Arke's Recent show them. Background
+/// thread.
+fn note_opened(entry: &DesktopEntry, files: &[PathBuf]) {
+    let db = MimeDb::system();
+    for path in files
+        .iter()
+        .filter(|p| records_as_recent(p, &std::env::temp_dir()))
+    {
+        if let Err(err) = arke_platform::linux::recent::add(path, &db.type_of(path), &entry.exec) {
+            log::debug!("recent files: {} not added: {err}", path.display());
+        }
+    }
+}
+
+/// Whether opening `path` puts it on the recent files: not a folder, a launcher (`.desktop`, as
+/// Windows leaves out shortcuts), or one of Arke's own temporary files in `temp` (downloaded remote
+/// files, drops).
+fn records_as_recent(path: &Path, temp: &Path) -> bool {
+    let launcher = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("desktop"));
+    let in_arke_temp = [crate::paths::APP_DIR, "Arke drops"]
+        .iter()
+        .any(|name| path.starts_with(temp.join(name)));
+    !launcher && !in_arke_temp && !path.is_dir()
+}
+
 /// Starts the program `line` names with the rest as its arguments, in `dir`, with `env` added,
 /// on its own: in a process group of its own (so it outlives Arke and doesn't get its signals),
 /// reading and writing nothing of Arke's. Returns once it has started.
@@ -449,7 +478,8 @@ impl Shell for SystemShell {
         let started = std::time::Instant::now();
         let entry = default_entry(path).ok_or_else(no_app)?;
         let found = started.elapsed();
-        let opened = open_with(&entry, &[path.to_path_buf()]);
+        let files = [path.to_path_buf()];
+        let opened = open_with(&entry, &files);
         log::info!(
             "opened {}: program {}; type and program {} ms, start {} ms",
             path.display(),
@@ -457,7 +487,9 @@ impl Shell for SystemShell {
             found.as_millis(),
             started.elapsed().saturating_sub(found).as_millis(),
         );
-        opened
+        opened?;
+        note_opened(&entry, &files);
+        Ok(())
     }
 
     /// By the lookup [`Self::open`] goes by: the type's default app is Arke's desktop entry.
@@ -492,7 +524,11 @@ impl Shell for SystemShell {
                 .first()
                 .and_then(|first| entry_at(first))
                 .ok_or_else(no_app)
-                .and_then(|entry| open_with(&entry, &group));
+                .and_then(|entry| {
+                    open_with(&entry, &group)?;
+                    note_opened(&entry, &group);
+                    Ok(())
+                });
             if let Err(err) = result {
                 // One error for the group, told for each of its files.
                 let text = err.to_string();
@@ -1100,5 +1136,26 @@ impl Shell for SystemShell {
     /// What the dock and the application menu know Arke's windows by.
     fn taskbar_app_id(&self) -> Option<String> {
         Some(desktop_entry::APP_ID.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::records_as_recent;
+
+    #[test]
+    fn opened_files_but_not_launchers_folders_or_arke_s_own_go_on_the_recent_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let temp = dir.path();
+        let file = temp.join("notes.txt");
+        std::fs::write(&file, "x").unwrap();
+        assert!(records_as_recent(&file, temp));
+        assert!(!records_as_recent(temp, temp), "a folder");
+        assert!(!records_as_recent(Path::new("/home/me/app.desktop"), temp));
+        let remote = temp.join(crate::paths::APP_DIR).join("remote/host/a.txt");
+        assert!(!records_as_recent(&remote, temp));
+        assert!(!records_as_recent(&temp.join("Arke drops/1/a.txt"), temp));
     }
 }

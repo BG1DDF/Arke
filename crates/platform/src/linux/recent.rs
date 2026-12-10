@@ -2,6 +2,7 @@
 //! `$XDG_DATA_HOME`, an XBEL file with one `<bookmark href="file:///...">` for each file, with
 //! the times it was added, modified and visited.
 
+use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -105,14 +106,193 @@ pub fn remove(path: &Path) -> std::io::Result<()> {
     let Some(rewritten) = without(&text, path) else {
         return Ok(());
     };
+    write_list(&list, &rewritten)
+}
+
+/// Puts the file `path` on the list as opened just now by Arke with the program `exec` (its
+/// desktop entry's command line), as GNOME Files does for the files it opens: GTK's file
+/// dialogs, GNOME's and Arke's Recent and the dock's recent files then show it. `mime` is its
+/// type. An entry it already had keeps when it was added and the other programs it was opened
+/// with; Arke's count goes up. Nothing is written when the list isn't kept ([`enabled`]) or can't
+/// be read as one. Reads and writes a file: not on the UI thread.
+pub fn add(path: &Path, mime: &str, exec: &str) -> std::io::Result<()> {
+    if !enabled() {
+        return Ok(());
+    }
+    let Some(list) = list_path() else {
+        return Ok(());
+    };
+    let text = match std::fs::read_to_string(&list) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => EMPTY_LIST.to_owned(),
+        Err(e) => return Err(e),
+    };
+    let Some(rewritten) = with_opened(&text, path, mime, exec, SystemTime::now()) else {
+        return Ok(());
+    };
+    if let Some(dir) = list.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    write_list(&list, &rewritten)
+}
+
+/// The list GTK starts with.
+const EMPTY_LIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xbel version="1.0"
+      xmlns:bookmark="http://www.freedesktop.org/standards/desktop-bookmarks"
+      xmlns:mime="http://www.freedesktop.org/standards/shared-mime-info"
+>
+</xbel>
+"#;
+
+/// The name Arke's opens are recorded under, as GTK records a program's (`g_get_application_name`).
+const APP_NAME: &str = "Arke";
+
+/// `xml` with `path` opened at `now` with `exec`: its old `<bookmark>`s cut ([`without`]) and a
+/// new one added at the end, which keeps the earliest `added` and the other programs' records.
+/// `None` when `xml` isn't a list (no `</xbel>`).
+pub(super) fn with_opened(
+    xml: &str,
+    path: &Path,
+    mime: &str,
+    exec: &str,
+    now: SystemTime,
+) -> Option<String> {
+    let before = previous(xml, path);
+    let base = without(xml, path).unwrap_or_else(|| xml.to_owned());
+    let end = base.rfind("</xbel>")?;
+    let now_text = format_time(now);
+    let added = before
+        .as_ref()
+        .and_then(|b| b.added.clone())
+        .unwrap_or_else(|| now_text.clone());
+    let count = before.as_ref().map_or(0, |b| b.count) + 1;
+    let mut apps = String::new();
+    for other in before.iter().flat_map(|b| &b.others) {
+        apps.push_str("          ");
+        apps.push_str(other);
+        apps.push('\n');
+    }
+    let _ = writeln!(
+        apps,
+        "          <bookmark:application name=\"{}\" exec=\"{}\" modified=\"{now_text}\" count=\"{count}\"/>",
+        escape(APP_NAME),
+        escape(&format!("'{exec}'")),
+    );
+    let bookmark = format!(
+        "  <bookmark href=\"{href}\" added=\"{added}\" modified=\"{now_text}\" visited=\"{now_text}\">\n\
+         \x20   <info>\n\
+         \x20     <metadata owner=\"http://freedesktop.org\">\n\
+         \x20       <mime:mime-type type=\"{mime}\"/>\n\
+         \x20       <bookmark:applications>\n\
+         {apps}\
+         \x20       </bookmark:applications>\n\
+         \x20     </metadata>\n\
+         \x20   </info>\n\
+         \x20 </bookmark>\n",
+        href = escape(&super::file_manager::file_uri(path)),
+        added = escape(&added),
+        mime = escape(mime),
+    );
+    let mut out = String::with_capacity(base.len() + bookmark.len());
+    out.push_str(&base[..end]);
+    out.push_str(&bookmark);
+    out.push_str(&base[end..]);
+    Some(out)
+}
+
+/// What a list already says about a file.
+#[derive(Default)]
+struct Previous {
+    /// When it was first added.
+    added: Option<String>,
+    /// How many times Arke opened it.
+    count: u32,
+    /// The other programs' `<bookmark:application>` elements, as they are.
+    others: Vec<String>,
+}
+
+/// What `xml` says about `path`, `None` when it doesn't name it.
+fn previous(xml: &str, path: &Path) -> Option<Previous> {
+    /// Notes a `<bookmark>` of the file: the earliest `added` (ISO 8601 in UTC sorts as text).
+    fn note(found: &mut Option<Previous>, e: &BytesStart) {
+        let record = found.get_or_insert_with(Previous::default);
+        let added = attribute(e, "added").filter(|a| !a.is_empty());
+        record.added = match (record.added.take(), added) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+    }
+    let mut reader = Reader::from_str(xml);
+    let mut found: Option<Previous> = None;
+    // Inside a `<bookmark>` of the file, whose records follow up to its end.
+    let mut inside = false;
+    loop {
+        let before = usize::try_from(reader.buffer_position()).ok()?;
+        match reader.read_event() {
+            Ok(Event::Start(e)) if is_bookmark(&e) && is_for(&e, path) => {
+                inside = true;
+                note(&mut found, &e);
+            }
+            Ok(Event::Empty(e)) if is_bookmark(&e) && is_for(&e, path) => note(&mut found, &e),
+            Ok(Event::End(e)) if e.local_name().as_ref() == "bookmark" => inside = false,
+            Ok(Event::Empty(e)) if inside && e.local_name().as_ref() == "application" => {
+                let after = usize::try_from(reader.buffer_position()).ok()?;
+                let Some(record) = found.as_mut() else {
+                    continue;
+                };
+                if attribute(&e, "name").as_deref() == Some(APP_NAME) {
+                    let count = attribute(&e, "count").and_then(|c| c.parse().ok());
+                    record.count = record.count.max(count.unwrap_or(1));
+                } else {
+                    let raw = xml[before..after].trim().to_owned();
+                    if !record.others.contains(&raw) {
+                        record.others.push(raw);
+                    }
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    found
+}
+
+/// `text` with XML's special characters escaped, for an attribute.
+fn escape(text: &str) -> String {
+    quick_xml::escape::escape(text).into_owned()
+}
+
+/// `time` as XBEL writes it, in UTC with microseconds: `2024-05-01T10:20:30.000000Z`.
+pub(super) fn format_time(time: SystemTime) -> String {
+    let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let secs = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
+    let (y, m, d) = arke_core::time::civil_from_days(secs.div_euclid(86_400));
+    let rest = secs.rem_euclid(86_400);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:06}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60,
+        since.subsec_micros()
+    )
+}
+
+/// Writes `text` as the list at `list`: whole to a file beside it, then moved over it, so a
+/// program reading it never sees half of it. A list that was there keeps who may read and write
+/// it.
+fn write_list(list: &Path, text: &str) -> std::io::Result<()> {
     let temp = list.with_extension(format!("xbel.arke-{}", std::process::id()));
     let result = (|| {
         let mut out = std::fs::File::create(&temp)?;
-        out.write_all(rewritten.as_bytes())?;
+        out.write_all(text.as_bytes())?;
         out.sync_all()?;
-        // Keep who may read and write it.
-        out.set_permissions(std::fs::metadata(&list)?.permissions())?;
-        std::fs::rename(&temp, &list)
+        match std::fs::metadata(list) {
+            Ok(old) => out.set_permissions(old.permissions())?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        std::fs::rename(&temp, list)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
@@ -231,7 +411,7 @@ mod tests {
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
 
-    use super::{parse, parse_time, without};
+    use super::{EMPTY_LIST, format_time, parse, parse_time, with_opened, without};
 
     const LIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xbel version="1.0"
@@ -303,5 +483,72 @@ mod tests {
         assert!(!out.contains("odt") && out.contains("old.txt"));
         assert_eq!(without(LIST, Path::new("/nowhere")), None);
         assert_eq!(parse(&out).len(), 2);
+    }
+
+    #[test]
+    fn times_are_written_as_xbel_has_them() {
+        let at = UNIX_EPOCH + Duration::from_micros(1_714_558_830_000_250);
+        let text = format_time(at);
+        assert_eq!(text, "2024-05-01T10:20:30.000250Z");
+        assert_eq!(
+            parse_time(&text),
+            Some(UNIX_EPOCH + Duration::from_secs(1_714_558_830))
+        );
+    }
+
+    #[test]
+    fn an_opened_file_goes_on_the_list() {
+        let now = UNIX_EPOCH + Duration::from_hours(500_000);
+        let path = Path::new("/home/me/a & b.txt");
+        let out = with_opened(EMPTY_LIST, path, "text/plain", "gedit %U", now).unwrap();
+        assert!(out.ends_with("</xbel>\n"), "{out}");
+        assert_eq!(parse(&out)[0].path, path);
+        assert_eq!(parse(&out)[0].used, now);
+        assert!(
+            out.contains(r#"href="file:///home/me/a%20&amp;%20b.txt""#),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#"<mime:mime-type type="text/plain"/>"#),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#"name="Arke" exec="&apos;gedit %U&apos;""#)
+                && out.contains(r#"count="1""#),
+            "{out}"
+        );
+        // Opened again: still one entry, counted twice.
+        let later = now + Duration::from_hours(1);
+        let again = with_opened(&out, path, "text/plain", "gedit %U", later).unwrap();
+        assert_eq!(again.matches("<bookmark ").count(), 1, "{again}");
+        assert!(again.contains(r#"count="2""#), "{again}");
+        assert!(
+            again.contains(&format!(r#"added="{}""#, format_time(now))),
+            "{again}"
+        );
+        assert_eq!(parse(&again)[0].used, later);
+        // Not a list: left alone.
+        assert_eq!(with_opened("<html/>", path, "text/plain", "x", now), None);
+    }
+
+    #[test]
+    fn a_file_on_the_list_keeps_what_others_recorded() {
+        let now = UNIX_EPOCH + Duration::from_hours(500_000);
+        let path = Path::new("/home/me/old.txt");
+        let out = with_opened(LIST, path, "text/plain", "gnome-text-editor %U", now).unwrap();
+        // The others are as they were.
+        assert!(
+            out.contains("My%20Doc") && out.contains("sftp://host/a") && out.contains("/tmp/x")
+        );
+        assert_eq!(out.matches("old.txt").count(), 1, "{out}");
+        assert!(out.contains(r#"added="2024-05-01T10:00:00Z""#), "{out}");
+        // gedit's record of it stays beside Arke's.
+        assert!(
+            out.contains(r#"<bookmark:application name="gedit" exec="&apos;gedit %u&apos;" modified="2024-05-02T10:00:00Z" count="1"/>"#),
+            "{out}"
+        );
+        assert!(out.contains(r#"name="Arke""#));
+        assert_eq!(parse(&out)[0].path, path);
+        assert_eq!(parse(&out).len(), 3);
     }
 }
