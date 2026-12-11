@@ -35,6 +35,10 @@ pub(super) const TITLE_TAB_MIN_W: f32 = 56.;
 /// The width of a pinned tab on top (logical pixels at 100%).
 pub(super) const PINNED_TAB_W: f32 = 132.;
 
+/// The widest an unpinned tab on top gets from its title (logical pixels at 100%): a long
+/// name gets the room it needs, no more, so one tab can't take the whole strip.
+pub(super) const TAB_MAX_W: f32 = 360.;
+
 /// The least room the title bar keeps empty to drag the window by, with the tabs in it: about a
 /// button and a half, enough to grab the window. The tabs take the rest at their normal width
 /// before they shrink.
@@ -127,6 +131,35 @@ pub(super) fn measure_width(cell: &Rc<std::cell::Cell<Pixels>>) -> AnyElement {
 /// before it.
 pub(super) fn close_room() -> Pixels {
     theme::s_20() + theme::s_4()
+}
+
+/// A tab's width from its title's own length (自适应): CJK characters take about twice a Latin
+/// one at the 14 px UI size, as [`TAB_MIN_W`]'s comment counts. Clamped between [`TAB_MIN_W`]
+/// and [`TAB_MAX_W`] either way, with the close button's room added where it shows.
+pub(super) fn content_width(title: &str, close_shown: bool) -> Pixels {
+    let mut units = 0.;
+    for c in title.chars() {
+        units += if c.is_whitespace() {
+            0.5
+        } else if ('\u{2E80}'..='\u{9FFF}').contains(&c) {
+            2.
+        } else {
+            1.
+        };
+    }
+    let mut w = theme::scaled_px(56. + 7.6 * units);
+    if close_shown {
+        w += close_room();
+    }
+    let lo = theme::scaled_px(TAB_MIN_W);
+    let hi = theme::scaled_px(TAB_MAX_W);
+    if w < lo {
+        lo
+    } else if w > hi {
+        hi
+    } else {
+        w
+    }
 }
 
 /// The strip's own state, apart from the sidebar's: tabs on top don't draw the sidebar's tab list.
@@ -323,11 +356,19 @@ impl Workspace {
     /// The width an unpinned tab on top is given (it shrinks from there, see `TAB_MIN_W`): the
     /// width of the tab just closed with the mouse while the pointer stays on the strip (#488),
     /// else the usual one.
-    pub(super) fn unpinned_tab_width(&self) -> Pixels {
-        self.strip
-            .hold
-            .get()
-            .unwrap_or_else(|| theme::scaled_px(200.))
+    pub(super) fn unpinned_tab_width(&self, ix: usize, cx: &App) -> Pixels {
+        if let Some(width) = self.strip.hold.get() {
+            return width;
+        }
+        let title = self
+            .sidebar
+            .read(cx)
+            .props
+            .tabs
+            .rows
+            .get(ix)
+            .map(|row| row.full_title().as_ref().to_string());
+        tabstrip::content_width(title.as_deref().unwrap_or(""), self.strip_close_shown(ix))
     }
 
     /// The tab `ix` on top is about to be closed with the mouse: the tabs left keep its width.
