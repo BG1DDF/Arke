@@ -26,7 +26,7 @@ use crate::theme;
 /// instead. It leaves 122 px of title on an inactive tab and 98 px on the active or hovered one
 /// (its close button takes the rest): about 7 and 6 CJK characters at the 14 px UI size, about 16
 /// and 12 Latin ones, so tabs on similar folders still read apart.
-pub(super) const TAB_MIN_W: f32 = 160.;
+pub(super) const TAB_MIN_W: f32 = 96.;
 
 /// The narrowest a tab in the title bar gets (logical pixels at 100%) before the "All tabs"
 /// button shows (U-2-4): its icon and, on the active one, its close button.
@@ -37,7 +37,7 @@ pub(super) const PINNED_TAB_W: f32 = 132.;
 
 /// The widest an unpinned tab on top gets from its title (logical pixels at 100%): a long
 /// name gets the room it needs, no more, so one tab can't take the whole strip.
-pub(super) const TAB_MAX_W: f32 = 360.;
+pub(super) const TAB_MAX_W: f32 = 280.;
 
 /// The least room the title bar keeps empty to drag the window by, with the tabs in it: about a
 /// button and a half, enough to grab the window. The tabs take the rest at their normal width
@@ -147,7 +147,7 @@ pub(super) fn content_width(title: &str, close_shown: bool) -> Pixels {
             1.
         };
     }
-    let mut w = theme::scaled_px(56. + 7.6 * units);
+    let mut w = theme::scaled_px(48. + 6.8 * units);
     if close_shown {
         w += close_room();
     }
