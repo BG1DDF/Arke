@@ -89,9 +89,12 @@ pub(crate) use super::windows::{label_app_window, take_taskbar_identity};
 
 // Process and system
 // Whether the system is shutting down, and whether the network connection is metered
+/// The Windows version, for bug reports; Linux gives its os-release instead (report_page.rs).
+#[cfg(all(not(windows), not(target_os = "linux")))]
+pub(crate) use super::port::sys::windows_version;
 #[cfg(not(windows))]
 pub(crate) use super::port::sys::{
-    background_work_ok, clock, lower_io_priority, open_in_explorer, run_elevated, windows_version,
+    background_work_ok, clock, lower_io_priority, open_in_explorer, run_elevated,
 };
 #[cfg(not(windows))]
 pub(crate) use super::port::sys::{connection_metered, shutting_down};

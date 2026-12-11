@@ -538,7 +538,13 @@ fn arm_watcher(
 }
 
 #[cfg(not(windows))]
-struct DirWatch(#[expect(dead_code)] notify::RecommendedWatcher);
+struct DirWatch(
+    #[expect(
+        dead_code,
+        reason = "held to keep watching; dropping it stops the watch"
+    )]
+    notify::RecommendedWatcher,
+);
 
 #[cfg(not(windows))]
 impl crate::watches::Armed for DirWatch {

@@ -25,14 +25,16 @@ pub(crate) use crate::platform::disc::DiscMedia;
 pub(crate) use crate::platform::shell_new::{NewFill, NewType, NewTypes};
 
 // The data the platform layer works with (`platform/types.rs`).
+/// "Open with" apps, from the shell host (Windows only).
+#[cfg(windows)]
+pub(crate) use crate::platform::types::AssocApp;
 #[cfg(test)]
 pub(crate) use crate::platform::types::Holder;
 pub(crate) use crate::platform::types::{
-    Access, AssocApp, ClipboardData, ClipboardFiles, CloudScan, DragImage, DragImageRequest,
-    DragOffers, FileDetails, FileOp, FolderVisit, Found, ItemFailure, Landing, NetConnect,
-    OpOutcome, OpProgress, OsError, PdfRender, PickRequest, Placed, PutBack, RecycleIds,
-    RecycledItem, Seen, SettledOp, ShellMenu, ShellMenuEntry, TypeApp, Undo, VolumeInfo, WindowRef,
-    tidy_separators,
+    Access, ClipboardData, ClipboardFiles, CloudScan, DragImage, DragImageRequest, DragOffers,
+    FileDetails, FileOp, FolderVisit, Found, ItemFailure, Landing, NetConnect, OpOutcome,
+    OpProgress, OsError, PdfRender, PickRequest, Placed, PutBack, RecycleIds, RecycledItem, Seen,
+    SettledOp, ShellMenu, ShellMenuEntry, TypeApp, Undo, VolumeInfo, WindowRef, tidy_separators,
 };
 
 /// The system window GPUI draws `window` in, where the platform has one.
@@ -107,6 +109,10 @@ pub(crate) fn open_groups<K: Eq>(
 /// Whether opening `path` runs it (a program, a script, an installer, a shortcut) rather than
 /// handing it to a viewer: these are never opened together with others (#747), each starts on its
 /// own as before. By extension, case-insensitive; no extension counts too. Pure.
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(dead_code, reason = "files open together only through Windows' shell")
+)]
 pub(crate) fn runs_itself(path: &Path) -> bool {
     path.extension().is_none_or(|ext| {
         [
@@ -162,6 +168,13 @@ pub(crate) fn eject_error_text(error: &EjectError) -> String {
 /// Errors from [`Shell`] and its platform implementations (`win*.rs`). Display is the localized,
 /// user-facing text; callers put it in notices and banners as is.
 #[derive(Debug, thiserror::Error)]
+#[cfg_attr(
+    not(windows),
+    expect(
+        dead_code,
+        reason = "some failures only Windows' shell and shell host report"
+    )
+)]
 pub(crate) enum ShellError {
     /// A system call failed; shows the system's text for it.
     #[error("{0}")]
@@ -606,6 +619,10 @@ pub(crate) struct Place {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "WSL and cloud sync roots are Windows'")
+)]
 pub(crate) enum PlaceKind {
     Folder(KnownFolder),
     /// `space` is (free, total) bytes, queried only for fixed local disks.
@@ -716,6 +733,10 @@ pub(crate) fn redo_of(op: &FileOp, undo: &Undo) -> Option<FileOp> {
 
 /// How a drag into another program (Windows drag and drop) ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(dead_code, reason = "only Windows' drag loop sees a drag come back")
+)]
 pub(crate) enum DragOutEnd {
     /// Dropped in another program, or cancelled. Arke's drag ends too.
     Finished,
@@ -1656,6 +1677,10 @@ pub(crate) trait Shell: Send + Sync + 'static {
 
 /// Shortcut file name such as `notes.txt - Shortcut.lnk` (localized; drive roots use the letter).
 /// Adds a number when `taken` reports the name exists.
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "shortcut files (.lnk) are Windows'")
+)]
 pub(crate) fn shortcut_path(source: &Path, dest: &Path, taken: impl Fn(&Path) -> bool) -> PathBuf {
     shortcut_path_named(
         source,
@@ -1666,6 +1691,10 @@ pub(crate) fn shortcut_path(source: &Path, dest: &Path, taken: impl Fn(&Path) ->
 }
 
 /// [`shortcut_path`] with the naming pattern from `label`, so tests do not depend on the locale.
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(dead_code, reason = "shortcut files (.lnk) are Windows'")
+)]
 pub(crate) fn shortcut_path_named(
     source: &Path,
     dest: &Path,

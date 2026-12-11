@@ -218,6 +218,10 @@ pub fn updates_dir() -> Option<PathBuf> {
 }
 
 /// `bin-usage` in the local folder: the recycle bin usage records.
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(dead_code, reason = "the usage records are Windows' Recycle Bin's")
+)]
 pub(crate) fn bin_usage_dir() -> Option<PathBuf> {
     local_file("bin-usage")
 }

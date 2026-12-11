@@ -519,6 +519,10 @@ impl Preview {
 }
 
 /// A command line for `program` with `args`, as the setting stores it.
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(dead_code, reason = "only the Windows settings migration writes one")
+)]
 pub(crate) fn command_line(program: &Path, args: &str) -> String {
     format!("\"{}\" {args}", program.display())
 }

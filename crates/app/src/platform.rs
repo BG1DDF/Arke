@@ -39,6 +39,14 @@ pub(crate) use arke_platform::{disc, error, menu_handler, paths, shell_new, type
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(not(windows))]
+#[cfg_attr(
+    target_os = "linux",
+    expect(
+        dead_code,
+        unused_imports,
+        reason = "Linux's port replaces some of the stand-ins with its own"
+    )
+)]
 mod unported;
 #[cfg(windows)]
 pub(crate) mod windows;

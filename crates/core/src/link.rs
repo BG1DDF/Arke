@@ -138,12 +138,14 @@ mod tests {
     }
 
     /// Temp folder for link tests, removed afterwards.
+    #[cfg(windows)]
     struct Sandbox(
         PathBuf,
         #[expect(dead_code, reason = "held for its Drop, which deletes the folder")]
         tempfile::TempDir,
     );
 
+    #[cfg(windows)]
     impl Sandbox {
         fn new(tag: &str) -> Self {
             let guard = tempfile::Builder::new()
