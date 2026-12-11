@@ -1927,11 +1927,8 @@ mod tests {
     fn this_copy_updates_from_its_own_kind_of_file() {
         let suffix = asset_suffix();
         if cfg!(windows) {
-            assert_eq!(
-                Path::new(&suffix).extension(),
-                Some("exe".as_ref()),
-                "{suffix}"
-            );
+            // Not `Path::extension`: the x64 exe's suffix is `.exe` alone, a name with no extension.
+            assert!(suffix.ends_with(".exe"), "{suffix}");
         } else {
             assert_eq!(
                 suffix,
