@@ -203,6 +203,10 @@ pub(crate) enum ShellError {
     /// The system has no way to ask for administrator permission (Linux: no `pkexec`, or no
     /// polkit agent to show its prompt), so nothing ran as administrator.
     #[error("{}", t!("elevate.no_prompt"))]
+    #[cfg_attr(
+        windows,
+        expect(dead_code, reason = "Windows always has its elevation prompt")
+    )]
     NoAdminPrompt,
     /// A required environment variable (named) is not set.
     #[error("{0}")]
