@@ -39,6 +39,10 @@ pub(super) const PINNED_TAB_W: f32 = 132.;
 /// name gets the room it needs, no more, so one tab can't take the whole strip.
 pub(super) const TAB_MAX_W: f32 = 280.;
 
+/// The widest a pinned tab on top gets from its title (logical pixels at 100%): pinned tabs
+/// are the compact group, so they get less room than the others.
+pub(super) const PINNED_TAB_MAX_W: f32 = 200.;
+
 /// The least room the title bar keeps empty to drag the window by, with the tabs in it: about a
 /// button and a half, enough to grab the window. The tabs take the rest at their normal width
 /// before they shrink.
@@ -153,6 +157,31 @@ pub(super) fn content_width(title: &str, close_shown: bool) -> Pixels {
     }
     let lo = theme::scaled_px(TAB_MIN_W);
     let hi = theme::scaled_px(TAB_MAX_W);
+    if w < lo {
+        lo
+    } else if w > hi {
+        hi
+    } else {
+        w
+    }
+}
+
+/// A pinned tab's width from its title (自适应), tighter than [`content_width`]: pinned tabs
+/// are the compact group, drawn at the smaller size. Clamped between 88 and [`PINNED_TAB_MAX_W`].
+pub(super) fn pinned_content_width(title: &str) -> Pixels {
+    let mut units = 0.;
+    for c in title.chars() {
+        units += if c.is_whitespace() {
+            0.5
+        } else if ('\u{2E80}'..='\u{9FFF}').contains(&c) {
+            2.
+        } else {
+            1.
+        };
+    }
+    let w = theme::scaled_px(44. + 5.8 * units);
+    let lo = theme::scaled_px(88.);
+    let hi = theme::scaled_px(PINNED_TAB_MAX_W);
     if w < lo {
         lo
     } else if w > hi {
@@ -369,6 +398,19 @@ impl Workspace {
             .get(ix)
             .map(|row| row.full_title().as_ref().to_string());
         content_width(title.as_deref().unwrap_or(""), self.strip_close_shown(ix))
+    }
+
+    /// A pinned tab's own width from its title (see [`pinned_content_width`]).
+    pub(super) fn pinned_tab_width(&self, ix: usize, cx: &App) -> Pixels {
+        let title = self
+            .sidebar
+            .read(cx)
+            .props
+            .tabs
+            .rows
+            .get(ix)
+            .map(|row| row.full_title().as_ref().to_string());
+        pinned_content_width(title.as_deref().unwrap_or(""))
     }
 
     /// The tab `ix` on top is about to be closed with the mouse: the tabs left keep its width.

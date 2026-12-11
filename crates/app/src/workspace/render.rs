@@ -528,7 +528,8 @@ impl Workspace {
                 let pinned = self.tabs[ix].pinned;
                 div()
                     .when(pinned && !in_title, |d| {
-                        d.w(crate::theme::scaled_px(tabstrip::PINNED_TAB_W))
+                        d.w(self.pinned_tab_width(ix, cx))
+                            .min_w(crate::theme::scaled_px(tabstrip::PINNED_TAB_W))
                             .flex_none()
                     })
                     // Down to a width that keeps the titles apart (#533); past that the strip
@@ -542,7 +543,7 @@ impl Workspace {
                     // tabs" list shows (U-2-4).
                     .when(in_title, |d| {
                         d.w(if pinned {
-                            crate::theme::scaled_px(tabstrip::PINNED_TAB_W)
+                            self.pinned_tab_width(ix, cx)
                         } else {
                             self.unpinned_tab_width(ix, cx)
                         })

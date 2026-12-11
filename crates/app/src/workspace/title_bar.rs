@@ -168,7 +168,7 @@ impl Workspace {
             .enumerate()
             .map(|(ix, tab)| {
                 if tab.pinned {
-                    theme::scaled_px(tabstrip::PINNED_TAB_W)
+                    self.pinned_tab_width(ix, cx)
                 } else {
                     self.unpinned_tab_width(ix, cx)
                 }
