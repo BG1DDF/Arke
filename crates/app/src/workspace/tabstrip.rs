@@ -368,7 +368,7 @@ impl Workspace {
             .rows
             .get(ix)
             .map(|row| row.full_title().as_ref().to_string());
-        tabstrip::content_width(title.as_deref().unwrap_or(""), self.strip_close_shown(ix))
+        content_width(title.as_deref().unwrap_or(""), self.strip_close_shown(ix))
     }
 
     /// The tab `ix` on top is about to be closed with the mouse: the tabs left keep its width.
