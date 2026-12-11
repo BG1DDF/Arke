@@ -1927,8 +1927,13 @@ mod tests {
     fn this_copy_updates_from_its_own_kind_of_file() {
         let suffix = asset_suffix();
         if cfg!(windows) {
-            // Not `Path::extension`: the x64 exe's suffix is `.exe` alone, a name with no extension.
-            assert!(suffix.ends_with(".exe"), "{suffix}");
+            // As a whole name: the x64 exe's suffix is `.exe` alone, which Path reads as a hidden
+            // name without an extension.
+            assert_eq!(
+                Path::new(&format!("arke-0.14.0{suffix}")).extension(),
+                Some("exe".as_ref()),
+                "{suffix}"
+            );
         } else {
             assert_eq!(
                 suffix,
