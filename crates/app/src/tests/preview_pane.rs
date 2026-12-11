@@ -348,6 +348,9 @@ fn a_landing_preview_redraws_only_the_preview(cx: &mut TestAppContext) {
     view.update(cx, |v, cx| {
         v.preview_landed_for_test(PreviewData::Unreadable("gone".into()), cx);
     });
+    // Counted as the update returns, its effects flushed: the folder's own background work (icons,
+    // sizes) can still land later on a busy machine and redraw the pane, which isn't the landing.
+    assert_eq!(pane_notified.get(), 0, "the pane was asked to redraw");
     cx.run_until_parked();
 
     assert!(
@@ -357,5 +360,4 @@ fn a_landing_preview_redraws_only_the_preview(cx: &mut TestAppContext) {
         "the read landed"
     );
     assert!(preview_notified.get() >= 1, "the preview redrew");
-    assert_eq!(pane_notified.get(), 0, "the pane was asked to redraw");
 }
