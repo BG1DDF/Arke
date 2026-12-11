@@ -9,7 +9,7 @@
 # Run it again to update or repair; Arke also updates itself from the same tarball (Settings ›
 # Updates). `sh install.sh --uninstall` takes all of it away again (settings stay).
 #
-# ARKE_VERSION=0.13.0-rc.1  install that release instead of the latest stable one
+# ARKE_VERSION=0.13.0-rc.1  install that release instead of the newest one with Linux files
 # ARKE_BUNDLE_PATH=<file>   install this tarball (arke-<version>-linux-<arch>.tar.gz) instead of
 #                           downloading one
 #
@@ -101,10 +101,10 @@ fail() {
 download_release() {
     if [ -n "${ARKE_VERSION:-}" ]; then
         version=${ARKE_VERSION#v}
-        url="https://github.com/$repo/releases/download/v$version/arke-$version-linux-$arch.tar.gz"
     else
-        url="https://github.com/$repo/releases/latest/download/arke-linux-$arch.tar.gz"
+        version=$(newest_linux_release) || fail "found no release with Linux files for $arch"
     fi
+    url="https://github.com/$repo/releases/download/v$version/arke-$version-linux-$arch.tar.gz"
     echo "Downloading $url"
     fetch "$url" "$tarball"
     fetch "$url.sha256" "$work/arke.tar.gz.sha256"
@@ -117,6 +117,25 @@ download_release() {
         fail "no sha256sum or shasum to check the download with"
     fi
     [ "$expected" = "$actual" ] || fail "the download doesn't match its SHA-256 (try again)"
+}
+
+# The newest stable release with this machine's tarball, or the newest RC with it while no stable
+# release has one: until Linux leaves preview, stable releases are for Windows alone
+# (packaging/linux/README.md). The API lists the releases newest first, on one line.
+newest_linux_release() {
+    fetch "https://api.github.com/repos/$repo/releases?per_page=100" "$work/releases.json"
+    found=$(tr ',' '\n' <"$work/releases.json" |
+        sed -n "s|.*/releases/download/v\([^/\"]*\)/arke-\1-linux-$arch\.tar\.gz\".*|\1|p")
+    stable=$(printf '%s\n' "$found" | grep -v -e - | head -n 1)
+    rc=$(printf '%s\n' "$found" | grep -e '-rc\.[0-9][0-9]*$' | head -n 1)
+    if [ -n "$stable" ]; then
+        echo "$stable"
+    elif [ -n "$rc" ]; then
+        echo "Linux is in preview: installing the release candidate $rc" >&2
+        echo "$rc"
+    else
+        return 1
+    fi
 }
 
 fetch() {

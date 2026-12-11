@@ -9,16 +9,29 @@ One program, several wrappers. Each Linux release has, per architecture (`x86_64
 | `arke-<version>-linux-<arch>.rpm` | `dnf install` / `zypper install` | the package manager |
 | `arke-<version>-linux-<arch>.pkg.tar.zst` | `pacman -U` | the package manager |
 
-plus `install.sh` itself, so the latest stable release installs with
+Every release, Linux or not, has `install.sh` itself, so Arke installs with
 
 ```sh
 curl -fsSL https://github.com/Koimsurai/Arke/releases/latest/download/install.sh | sh
 ```
 
-`install.sh` puts `arke.app/` in `~/.local/arke.app`, links `~/.local/bin/arke` to it and writes
-the menu entry and icons under `~/.local/share`. Running it again updates or repairs the install;
-`sh install.sh --uninstall` removes it. `ARKE_VERSION=<version>` picks a release,
-`ARKE_BUNDLE_PATH=<tarball>` installs a file you already have.
+`install.sh` installs the newest stable release that has Linux files, or the newest RC while none
+has (see [Preview](#preview)). It puts `arke.app/` in `~/.local/arke.app`, links
+`~/.local/bin/arke` to it and writes the menu entry and icons under `~/.local/share`. Running it
+again updates or repairs the install; `sh install.sh --uninstall` removes it.
+`ARKE_VERSION=<version>` picks a release, `ARKE_BUNDLE_PATH=<tarball>` installs a file you already
+have.
+
+## Preview
+
+Until Linux leaves preview, only RCs (`v1.2.3-rc.N`) have Linux files: a stable tag publishes
+the Windows files alone, so Windows can have a stable release while Linux is still being tried.
+The release workflow builds Linux for RC tags, and for stable tags once the repository variable
+`LINUX_STABLE` is `true` (Settings › Secrets and variables › Actions › Variables).
+
+Linux users therefore install an RC, and an RC follows the RC update channel: it updates to the
+next RC, and to a stable release once one has the tarball (the updater skips releases without
+it). To end the preview, set `LINUX_STABLE` to `true` before tagging the stable release.
 
 ## Files here
 

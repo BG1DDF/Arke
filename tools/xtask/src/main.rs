@@ -852,8 +852,8 @@ fn linux_names(version: &str, arch: Arch) -> Vec<String> {
         .collect()
 }
 
-/// The per-user Linux installer (`packaging/linux/install.sh`), published with each release that
-/// has Linux files, so `releases/latest/download/install.sh` is the latest one.
+/// The per-user Linux installer (`packaging/linux/install.sh`), published with each release, so
+/// `releases/latest/download/install.sh` is the latest one.
 const INSTALL_SCRIPT: &str = "install.sh";
 
 /// Packages the Linux `program` for `arch` into `dist` with `packaging/linux/bundle.sh`, each file
@@ -1325,7 +1325,7 @@ fn prebuilt(args: &[String]) -> Result<(String, Vec<PathBuf>)> {
     Ok((version, packaged))
 }
 
-/// The Linux files in `dist` for `version`, with install.sh when there are any.
+/// The Linux files in `dist` for `version`, and install.sh (the repo's when there are none).
 fn prebuilt_linux(dist: &Path, version: &str) -> Result<Vec<PathBuf>> {
     let required = std::env::var_os("ARKE_REQUIRE_LINUX").is_some();
     let mut found = Vec::new();
@@ -1345,11 +1345,15 @@ fn prebuilt_linux(dist: &Path, version: &str) -> Result<Vec<PathBuf>> {
             }
         }
     }
-    if !found.is_empty() {
-        let script = dist.join(INSTALL_SCRIPT);
-        ensure!(script.is_file(), "{} not found", script.display());
-        found.push(script);
-    }
+    // In every release, Linux files or not: `releases/latest/download/install.sh` must work while
+    // the stable releases are for Windows alone (it then installs the newest RC).
+    let script = if found.is_empty() {
+        root().join("packaging").join("linux").join(INSTALL_SCRIPT)
+    } else {
+        dist.join(INSTALL_SCRIPT)
+    };
+    ensure!(script.is_file(), "{} not found", script.display());
+    found.push(script);
     Ok(found)
 }
 
@@ -1594,7 +1598,11 @@ mod tests {
     #[test]
     fn prebuilt_linux_files_are_published_with_install_sh() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(prebuilt_linux(dir.path(), "0.13.0").unwrap().is_empty());
+        // A release for Windows alone still has install.sh, the repo's.
+        assert_eq!(
+            prebuilt_linux(dir.path(), "0.13.0").unwrap(),
+            [root().join("packaging").join("linux").join(INSTALL_SCRIPT)]
+        );
         for name in linux_names("0.13.0", LINUX_ARCHES[0])
             .into_iter()
             .chain([INSTALL_SCRIPT.to_owned()])

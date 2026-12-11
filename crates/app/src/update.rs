@@ -397,6 +397,11 @@ fn pick_from_feed_for(
             .split_once("<content type=\"html\">")
             .and_then(|(_, rest)| rest.split_once("</content>"))
             .map_or("", |(content, _)| content);
+        // A release can ship for Windows alone (Linux is in RCs only until it leaves preview):
+        // a tarball is there only when the page's download table links it.
+        if suffix.ends_with(TARBALL_EXTENSION) && !content.contains(&exe_name) {
+            continue;
+        }
         let release = Release {
             version: number.to_owned(),
             sha_url: Some(format!("{exe_url}.sha256")),
@@ -921,6 +926,10 @@ impl PackageManager {
     }
 
     /// Command that removes Arke through this package manager.
+    #[cfg_attr(
+        not(windows),
+        expect(dead_code, reason = "only Windows' uninstall page shows it")
+    )]
     pub(crate) const fn uninstall_command(self) -> &'static str {
         match self {
             Self::Scoop => "scoop uninstall arke",
@@ -1638,13 +1647,25 @@ mod tests {
             rc.exe_url,
             "https://github.com/o/r/releases/download/v0.6.2-rc.1/arke-0.6.2-rc.1-arm64-setup.exe"
         );
+        // A tarball only where the page's download table links it: 0.6.1 shipped for Windows
+        // alone, 0.6.2-rc.1 for Linux too.
         let linux = "-linux-x86_64.tar.gz";
-        let tarball = pick_from_feed_for(&feed, "o/r", Channel::Stable, &current, linux).unwrap();
+        let feed = format!(
+            "<feed>\n{}{}</feed>",
+            entry(
+                "v0.6.2-rc.1",
+                "&lt;a href=&quot;https://github.com/o/r/releases/download/v0.6.2-rc.1/\
+                 arke-0.6.2-rc.1-linux-x86_64.tar.gz&quot;&gt;tar.gz&lt;/a&gt;"
+            ),
+            entry("v0.6.1", notes),
+        );
+        assert!(pick_from_feed_for(&feed, "o/r", Channel::Stable, &current, linux).is_none());
+        let tarball = pick_from_feed_for(&feed, "o/r", Channel::Rc, &current, linux).unwrap();
         assert_eq!(
             (tarball.exe_name.as_str(), tarball.sig_url.as_str()),
             (
-                "arke-0.6.1-linux-x86_64.tar.gz",
-                "https://github.com/o/r/releases/download/v0.6.1/arke-0.6.1-linux-x86_64.tar.gz.minisig"
+                "arke-0.6.2-rc.1-linux-x86_64.tar.gz",
+                "https://github.com/o/r/releases/download/v0.6.2-rc.1/arke-0.6.2-rc.1-linux-x86_64.tar.gz.minisig"
             )
         );
         assert!(pick_from_feed_for(&feed, "o/r", Channel::Stable, &v("0.6.1"), ".exe").is_none());
