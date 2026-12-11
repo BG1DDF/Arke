@@ -22,18 +22,14 @@ use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::theme;
 
-/// The narrowest an unpinned tab on top gets (logical pixels at 100%) before the strip scrolls
-/// instead. It leaves 122 px of title on an inactive tab and 98 px on the active or hovered one
-/// (its close button takes the rest): about 7 and 6 CJK characters at the 14 px UI size, about 16
-/// and 12 Latin ones, so tabs on similar folders still read apart.
-pub(super) const TAB_MIN_W: f32 = 96.;
+/// The narrowest an unpinned tab on top gets (logical pixels at 100%) before the strip
+/// scrolls instead. Wide enough for at least three CJK characters with the icon and the
+/// paddings around them.
+pub(super) const TAB_MIN_W: f32 = 104.;
 
 /// The narrowest a tab in the title bar gets (logical pixels at 100%) before the "All tabs"
 /// button shows (U-2-4): its icon and, on the active one, its close button.
 pub(super) const TITLE_TAB_MIN_W: f32 = 56.;
-
-/// The width of a pinned tab on top (logical pixels at 100%).
-pub(super) const PINNED_TAB_W: f32 = 132.;
 
 /// The widest an unpinned tab on top gets from its title (logical pixels at 100%): a long
 /// name gets the room it needs, no more, so one tab can't take the whole strip.
@@ -44,8 +40,9 @@ pub(super) const TAB_MAX_W: f32 = 280.;
 pub(super) const PINNED_TAB_MAX_W: f32 = 200.;
 
 /// The narrowest a pinned tab on top gets (logical pixels at 100%): below this the strip
-/// scrolls instead.
-pub(super) const PINNED_TAB_MIN_W: f32 = 88.;
+/// scrolls instead. Wide enough for at least three CJK characters with the icon and the
+/// paddings around them.
+pub(super) const PINNED_TAB_MIN_W: f32 = 104.;
 
 /// The least room the title bar keeps empty to drag the window by, with the tabs in it: about a
 /// button and a half, enough to grab the window. The tabs take the rest at their normal width
