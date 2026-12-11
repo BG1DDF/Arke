@@ -43,6 +43,10 @@ pub(super) const TAB_MAX_W: f32 = 280.;
 /// are the compact group, so they get less room than the others.
 pub(super) const PINNED_TAB_MAX_W: f32 = 200.;
 
+/// The narrowest a pinned tab on top gets (logical pixels at 100%): below this the strip
+/// scrolls instead.
+pub(super) const PINNED_TAB_MIN_W: f32 = 88.;
+
 /// The least room the title bar keeps empty to drag the window by, with the tabs in it: about a
 /// button and a half, enough to grab the window. The tabs take the rest at their normal width
 /// before they shrink.
@@ -180,7 +184,7 @@ pub(super) fn pinned_content_width(title: &str) -> Pixels {
         };
     }
     let w = theme::scaled_px(44. + 5.8 * units);
-    let lo = theme::scaled_px(88.);
+    let lo = theme::scaled_px(PINNED_TAB_MIN_W);
     let hi = theme::scaled_px(PINNED_TAB_MAX_W);
     if w < lo {
         lo
